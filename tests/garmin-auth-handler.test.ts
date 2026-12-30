@@ -23,7 +23,8 @@ const page = () => {
     'old=no; Path=/; Expires=Wed, 01 Jan 2020 00:00:00 GMT', 'other=no; Path=/other']) headers.append('Set-Cookie', cookie);
   return new Response(marker, { headers });
 };
-const tokens = (body = pair) => new Response(body, { headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+// Observed 2026-12-30: Garmin serves the preauthorized token pair as text/plain.
+const tokens = (body = pair, type = 'text/plain; charset=utf-8') => new Response(body, { headers: { 'content-type': type } });
 const exchange = () => Response.json({ ...bearer, refresh_token: 'never-return' });
 function queue(...responses: Response[]) {
   for (const response of responses) upstream.mockResolvedValueOnce(response);
@@ -139,6 +140,12 @@ it.each([false, true])('completes a signed ticket with scoped cookies (MFA: %s)'
     expect(options?.headers?.Authorization).toContain(`oauth_signature="${encodeURIComponent(signature)}"`);
     expect(options?.headers).not.toHaveProperty('Cookie');
   }
+});
+
+it('accepts a form-encoded preauth response as well as text/plain', async () => {
+  const handle = await start();
+  queue(success(), tokens(pair, 'application/x-www-form-urlencoded'), exchange());
+  expect((await verify(handle)).status).toBe(200);
 });
 
 it('permits only explicit wrong-code retries and consumes the third attempt', async () => {

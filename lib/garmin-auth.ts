@@ -63,11 +63,12 @@ function logStep(step: string, data: Record<string, unknown> = {}) {
   try { console.log('[garmin]', step, JSON.stringify(data)); } catch { /* logging is best-effort */ }
 }
 export async function garminStep(url: string, options: ProxyRequestOptions, signal: AbortSignal,
-  mime: string, jar?: CookieJar, allowEmpty = false, label = 'step'): Promise<string | null> {
+  mime: string | readonly string[], jar?: CookieJar, allowEmpty = false, label = 'step'): Promise<string | null> {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
   deadline.throwIfAborted();
+  const accepted = typeof mime === 'string' ? [mime] : mime;
   const cookie = jar?.getCookieStringSync(url);
-  const headers = { Accept: mime, ...options.headers, ...(cookie ? { Cookie: cookie } : {}) };
+  const headers = { Accept: accepted.join(', '), ...options.headers, ...(cookie ? { Cookie: cookie } : {}) };
   let response: Response;
   try {
     response = await fetchWithValidatedRedirects(url, { ...options, headers }, {
@@ -88,7 +89,7 @@ export async function garminStep(url: string, options: ProxyRequestOptions, sign
       throw new GarminFailure(status, status === 401 ? 'unauthorized' : 'forbidden');
     }
     if (status === 204 && allowEmpty) return null;
-    if (status !== 200 || contentType !== mime) {
+    if (status !== 200 || !accepted.includes(contentType)) {
       let responseType: unknown = null;
       try {
         const parsed: unknown = JSON.parse(await response.text());
@@ -133,9 +134,10 @@ async function completeTicket(config: GarminConfig, jar: CookieJar, signal: Abor
   ticket: unknown): Promise<GarminAuthResult> {
   if (!isGarminToken(ticket)) throw new GarminFailure();
   const preauth = garminPreauthUrl(ticket, config.service);
+  // Observed 2026-12-30: Garmin answers preauthorized with 200 text/plain (form-encoded body).
   const params = new URLSearchParams(await garminStep(preauth, {
     method: 'GET', headers: { Authorization: signGarminRequest(config.consumer, 'GET', preauth) },
-  }, signal, form, jar, false, 'preauth') ?? '');
+  }, signal, [form, 'text/plain'], jar, false, 'preauth') ?? '');
   const key = params.get('oauth_token');
   const secret = params.get('oauth_token_secret');
   const mfa = params.get('mfa_token');
