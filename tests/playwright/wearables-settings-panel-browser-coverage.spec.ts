@@ -120,6 +120,28 @@ test('wearables settings loads runtime credentials for a fresh unconnected profi
   expect(result.localOrder).toEqual(['apple_health', 'manual']);
 });
 
+test('a synthetic Garmin prompt restores focus without navigating or enabling the provider', async ({ page }) => {
+  await page.goto('/app', { waitUntil: 'load' });
+  const url = page.url();
+  await page.evaluate(async () => {
+    const path = '/js/wearables-settings-component.js';
+    const { mountWearablesSettings }: typeof import('../../js/wearables-settings-component.js') = await import(path);
+    const host = document.createElement('section');
+    host.id = 'wearables-section'; document.body.append(host);
+    const view = mountWearablesSettings(host, { profileId: 'synthetic', stripHidden: false, groups: [] });
+    host.querySelector('input')!.focus();
+    void view.requestGarminPrompt({ kind: 'credentials' }, new AbortController().signal);
+  });
+  const dialog = page.getByRole('dialog', { name: 'Garmin Connect' });
+  await expect(dialog.getByLabel('Email')).toBeFocused();
+  await dialog.getByLabel('Password').fill('synthetic-only');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('#wearables-strip-hidden-toggle')).toBeFocused();
+  await expect(page.locator('[data-adapter="garmin"]')).toHaveCount(0);
+  expect(page.url()).toBe(url);
+});
+
 test('wearables settings panel browser coverage renders rows, counts, and navigation toggles', async ({ page }) => {
   await page.route('**/api/proxy', route => {
     if (!route.request().postDataJSON()?.wearable_runtime_config) return route.fallback();

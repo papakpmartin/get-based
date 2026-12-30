@@ -24,6 +24,13 @@ beforeEach(() => {
 });
 afterEach(() => { Object.assign(state, original); document.body.replaceChildren(); vi.restoreAllMocks(); });
 const read = () => { const value = readConfiguredWearableSources('source-controls'); if (!value.snapshotId) throw new Error('Expected enabled source snapshot'); return { ...value, snapshotId: value.snapshotId }; };
+it('withholds the native refresh handoff for paused Garmin', async () => {
+  state.importedData.wearableConnections = { garmin: { connectedAt: 1793220000000, hasStoredCredentials: true, credentialGeneration: 1 } };
+  const result = read();
+  expect(result.sources).toMatchObject([{ id: 'garmin', kind: 'credentials', status: 'unavailable', refreshAvailable: false }]);
+  expect(await openConfiguredWearableRefresh({ view: 'wearablesSettings', marker: '', recordId: 'garmin', snapshotId: result.snapshotId }, () => true)).toMatchObject({ changed: false });
+  expect(native.open).not.toHaveBeenCalled();
+});
 it('keeps wearables.sources in native UI without exposing saved data or invoking its owner', async () => {
   const before = structuredClone(state.importedData), settings = Object.keys(localStorage).sort().map(key => [key, localStorage.getItem(key)]);
   const native = vi.fn(() => ({ secret: 'PRIVATE_NATIVE_DATA' }));

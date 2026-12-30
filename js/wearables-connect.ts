@@ -1,10 +1,16 @@
 import type { OAuthBeginOptions, OAuthCallbackResult, OAuthQuery, OAuthError, OAuthRefreshCallOptions } from './wearable-oauth-types.js';
-import { summarizeWearableConnections } from './wearables-connection-summaries.js';
 import type { WearableAdapter } from './wearable-adapters.js';
 import type { StoredWearableRow } from './wearable-storage-types.js';
 import type { WearableConnectionSummary } from './wearables-summary-model.js';
 import type { PolarPendingTransaction } from './wearables-polar.js';
-import type { WearableProfileMutation, WearableConnection } from './wearable-persistence-types.js';
+import type { WearableConnection } from './wearable-persistence-types.js';
+import { clearCachedCredential, connectionHasCredentials, getConnection, getConnections, hydratedConnection,
+  latestHydratedConnection, listConnectedSources, listConnectedSourcesFor, removeConnection,
+  saveConnection, saveConnectionWithCredentials } from './wearables-connection-state.js';
+import { garminMetadata, invalidateGarmin, notifyGarminFailure, runGarmin } from './wearables-garmin-connect.js';
+export { getConnection, listConnectedSources };
+export { beginConnectCredentials, cancelCredentialsConnect, completeConnectCredentials,
+  completeCredentialsMfa, finalizeCredentialsConnect } from './wearables-garmin-connect.js';
 
 interface OAuthDispatch {
   begin(args: OAuthBeginOptions): void;
@@ -28,8 +34,9 @@ type FetchRows = StoredWearableRow[] & { _polarTransactions?: PolarPendingTransa
 import { getErrorCode, getErrorMessage, getErrorStatus } from './caught-error.js';
 import { getProxyApiUrl } from './proxy-runtime.js';
 import { state } from './state.js';
-import { saveImportedData, saveImportedDataForProfile } from './data.js';
-import { adapterById, applyOAuthConfigured, applyOAuthOverrides, getOAuthClientId, isOAuthAdapterConfigured, isWearableRelayUnavailable } from './wearable-adapters.js';
+import { saveImportedDataForProfile } from './data.js';
+import { adapterById, applyGarminConfigured, applyOAuthConfigured, applyOAuthOverrides, getOAuthClientId,
+  isOAuthAdapterConfigured, isWearableAdapterAvailable, isWearableRelayUnavailable } from './wearable-adapters.js';
 import { SELF_HOSTED_WEARABLE_MESSAGE, isOfficialGetbasedHost } from './url-safety.js';
 import { upsertDailyBatch, clearSource, setMeta, setMetaVersioned, getMeta, deleteMeta, countSource } from './wearables-store.js';
 import { syncWearableSummary } from './wearables-summary.js';
@@ -48,8 +55,10 @@ import { fetchPolarDailyRange, fetchPolarPersonalInfo, registerPolarUser, commit
 import { beginOAuth as beginPolarOAuth, completeOAuthCallback as completePolarCallback, isPolarCallback, withFreshToken as polarWithFreshToken, DEFAULT_POLAR_SCOPES } from './wearables-polar-auth.js';
 import { fetchGoogleHealthDailyRange, fetchGoogleHealthPersonalInfo } from './wearables-google-health.js';
 import { beginOAuth as beginGoogleHealthOAuth, completeOAuthCallback as completeGoogleHealthCallback, isGoogleHealthCallback, withFreshToken as googleHealthWithFreshToken, withGoogleHealthLifecycleLock, withGoogleHealthRefreshLock, DEFAULT_GOOGLE_HEALTH_SCOPES } from './wearables-google-health-auth.js';
-import { clearLocalWearableCredential, deleteWearableCredentials, hasLocalWearableCredential, loadWearableCredentials, markLocalWearableCredential, saveWearableCredentials, usesWearableCredentialVault, wearableCredentialDisconnectedError, wearableCredentialGenerationKey } from './wearables-credential-vault.js';
-import { applyWearableDisconnectToProfile, clearPendingWearableDisconnect, pendingWearableDisconnectMetaKey } from './wearables-disconnect-recovery.js';
+import { clearLocalWearableCredential, deleteWearableCredentials, usesWearableCredentialVault as usesCredentialVault,
+  wearableCredentialGenerationKey, garminBindingKey, garminSyncKeys } from './wearables-credential-vault.js';
+import { applyWearableDisconnectToProfile, clearPendingWearableDisconnect,
+  pendingWearableDisconnectMetaKey } from './wearables-disconnect-recovery.js';
 import { getActiveProfileId } from './profile.js';
 import { isDebugMode, showNotification } from './utils.js';
 import {
@@ -73,129 +82,6 @@ function _scrubError(msg: unknown) {
     .replace(/[Bb]earer\s+[A-Za-z0-9._\-]+/g, 'Bearer [redacted]')
     .replace(/access[_\s-]?token['"\s:=]+[A-Za-z0-9._\-]{16,}/gi, 'access_token=[redacted]')
     .replace(/refresh[_\s-]?token['"\s:=]+[A-Za-z0-9._\-]{16,}/gi, 'refresh_token=[redacted]');
-}
-
-// importedData.wearableConnections read/write
-const credentialCache = new Map<string, Parameters<typeof saveWearableCredentials>[2]>();
-
-function credentialCacheKey(profileId: string, adapterId: string) {
-  return `${profileId}:${adapterId}`;
-}
-
-const usesCredentialVault = usesWearableCredentialVault;
-
-function connectionHasCredentials(adapterId: string, connection: WearableConnection | null | undefined, profileId = getActiveProfileId()): connection is WearableConnection {
-  if (connection?.accessToken || connection?.refreshToken) return true;
-  return usesCredentialVault(adapterId)
-    ? Boolean(connection?.hasStoredCredentials && hasLocalWearableCredential(
-      profileId,
-      adapterId,
-      connection?.credentialGeneration,
-      credentialCache.has(credentialCacheKey(profileId, adapterId)),
-    ))
-    : Boolean(connection?.accessToken);
-}
-
-function metadataOnlyConnection(adapterId: string, connection: WearableConnection) {
-  if (!usesCredentialVault(adapterId)) return connection;
-  const { accessToken, refreshToken, ...metadata } = connection;
-  return {
-    ...metadata,
-    hasStoredCredentials: Boolean(metadata.hasStoredCredentials || accessToken || refreshToken),
-  };
-}
-
-function getConnections(importedData: WearableProfileMutation | null | undefined = state.importedData) {
-  if (!importedData) return {};
-  if (!importedData.wearableConnections) importedData.wearableConnections = {};
-  return importedData.wearableConnections;
-}
-
-export function getConnection(adapterId: string) {
-  return getConnections()[adapterId] || null;
-}
-
-export function listConnectedSources() { return listConnectedSourcesFor(state.importedData, getActiveProfileId()); }
-
-function listConnectedSourcesFor(importedData: WearableProfileMutation | null | undefined, profileId: string) {
-  return summarizeWearableConnections(getConnections(importedData), (id, connection) =>
-    !usesCredentialVault(id) || connectionHasCredentials(id, connection, profileId));
-}
-
-function saveConnection(adapterId: string, conn: WearableConnection) {
-  const map = getConnections();
-  map[adapterId] = metadataOnlyConnection(adapterId, conn);
-  saveImportedData();
-}
-
-async function saveConnectionWithCredentials(adapterId: string, connection: WearableConnection, profileId = getActiveProfileId()) {
-  if (!usesCredentialVault(adapterId)) {
-    saveConnection(adapterId, connection);
-    return;
-  }
-  if (profileId !== getActiveProfileId()) {
-    throw new Error('Profile changed while credentials were being refreshed.');
-  }
-  const credentials = {
-    accessToken: connection.accessToken || null,
-    refreshToken: connection.refreshToken || null,
-    credentialGeneration: Number.isSafeInteger(connection.credentialGeneration)
-      ? connection.credentialGeneration
-      : null,
-  };
-  if (credentials.accessToken || credentials.refreshToken) {
-    const generation = await saveWearableCredentials(profileId, adapterId, credentials);
-    connection = { ...connection, credentialGeneration: generation };
-    credentials.credentialGeneration = generation;
-    try {
-      if (!markLocalWearableCredential(profileId, adapterId, generation)) throw wearableCredentialDisconnectedError(adapterById(adapterId)?.displayName || adapterId);
-    } catch (error) {
-      await deleteWearableCredentials(profileId, adapterId).catch(() => {});
-      throw error;
-    }
-    credentialCache.set(credentialCacheKey(profileId, adapterId), credentials);
-  }
-  if (profileId !== getActiveProfileId()) {
-    throw new Error('Profile changed while credentials were being refreshed.');
-  }
-  saveConnection(adapterId, connection);
-}
-
-async function hydratedConnection(adapterId: string) {
-  const connection = getConnection(adapterId);
-  if (!connection || !usesCredentialVault(adapterId)) return connection;
-  const profileId = getActiveProfileId();
-  const key = credentialCacheKey(profileId, adapterId);
-  if (connection.accessToken || connection.refreshToken) {
-    await saveConnectionWithCredentials(adapterId, connection, profileId);
-    return { ...getConnection(adapterId), ...credentialCache.get(key) };
-  }
-  const credentials = await loadWearableCredentials(profileId, adapterId);
-  if (credentials) credentialCache.set(key, credentials);
-  else credentialCache.delete(key);
-  if (!credentials && connection?.hasStoredCredentials) {
-    try { clearLocalWearableCredential(profileId, adapterId, connection.credentialGeneration); } catch {}
-    const displayName = adapterById(adapterId)?.displayName || adapterId;
-    const error: OAuthError = new Error(`${displayName} must be connected separately on this device.`);
-    error.code = 'needs-device-connect';
-    throw error;
-  }
-  return credentials ? { ...connection, ...credentials } : connection;
-}
-
-function latestHydratedConnection(adapterId: string, fallback: WearableConnection, profileId = getActiveProfileId()) {
-  if (profileId !== getActiveProfileId()) return fallback;
-  const metadata = getConnection(adapterId);
-  if (usesCredentialVault(adapterId) && (!metadata || !connectionHasCredentials(adapterId, metadata, profileId))) throw wearableCredentialDisconnectedError(adapterById(adapterId)?.displayName || adapterId);
-  if (!metadata || !usesCredentialVault(adapterId)) return metadata || fallback;
-  const credentials = credentialCache.get(credentialCacheKey(profileId, adapterId));
-  return credentials ? { ...metadata, ...credentials } : fallback;
-}
-
-function removeConnection(adapterId: string) {
-  const map = getConnections();
-  delete map[adapterId];
-  saveImportedData();
 }
 
 // OAuth kick-off
@@ -462,6 +348,7 @@ async function callWithRefresh<T>(adapter: WearableAdapter, fetcher: (token: str
 }
 
 async function fetchRange(adapter: WearableAdapter, startDate: string, endDate: string, opts: { withingsCursors?: WithingsCursors } = {}) {
+  if (adapter.id === 'garmin') throw new Error('Garmin requires its own range transaction.');
   if (adapter.id === 'oura') {
     return callWithRefresh(adapter, (token) => fetchOuraDailyRange(token, startDate, endDate));
   }
@@ -491,6 +378,7 @@ async function fetchRange(adapter: WearableAdapter, startDate: string, endDate: 
 // Backfill / incremental sync
 
 export async function backfillWearable(adapterId: string, daysBack = BACKFILL_DAYS) {
+  if (adapterId === 'garmin') return runGarmin(daysBack);
   const adapter = adapterById(adapterId);
   if (!adapter) throw new Error(`Unknown adapter: ${adapterId}`);
   const conn = getConnection(adapterId);
@@ -552,6 +440,7 @@ async function commitAfterWriteIfAny(adapterId: string, rows: FetchRows, connSna
 // Incremental sync — pull from the last successful sync day (or 7d back,
 // whichever is earlier, so a missed day gets backfilled).
 export async function incrementalSyncWearable(adapterId: string, { force = false } = {}) {
+  if (adapterId === 'garmin') return runGarmin();
   const conn = getConnection(adapterId);
   if (!connectionHasCredentials(adapterId, conn)) return { skipped: true as const, reason: 'not-connected' };
   const profileId = getActiveProfileId();
@@ -595,6 +484,16 @@ export async function incrementalSyncWearable(adapterId: string, { force = false
 
 export async function disconnectWearable(adapterId: string, options: { deleteData?: boolean; expectedProfileId?: string } = {}) {
   const ownedOptions = { ...options, expectedProfileId: options.expectedProfileId || getActiveProfileId() };
+  if (adapterId === 'garmin') {
+    const profile = ownedOptions.expectedProfileId, data = state.importedData;
+    if (profile !== getActiveProfileId()) throw new Error('Profile changed before wearable disconnect.');
+    invalidateGarmin(profile);
+    const run = () => {
+      if (state.importedData !== data) throw new Error('Profile changed before wearable disconnect.');
+      return disconnectWearableLocked(adapterId, ownedOptions);
+    };
+    return typeof globalThis.navigator?.locks?.request === 'function' ? navigator.locks.request(`getbased:garmin:lifecycle:${profile}`, run) : run();
+  }
   return adapterId === 'google_health'
     ? withGoogleHealthLifecycleLock(() => withGoogleHealthRefreshLock(() => disconnectWearableLocked(adapterId, ownedOptions)))
     : disconnectWearableLocked(adapterId, ownedOptions);
@@ -615,7 +514,8 @@ async function disconnectWearableLocked(adapterId: string, { deleteData = true, 
     // For Google Health, credential revocation, the generation fence, daily
     // row deletion, and cursor deletion share one IndexedDB transaction. A
     // stale cross-tab write cannot land between clearing data and revoking credentials.
-    const recoveryJournal = adapterId === 'google_health' ? {
+    const recoveryJournal = adapterId === 'google_health' || adapterId === 'garmin' ? {
+      ...(adapterId === 'garmin' ? { metaKeys: [...garminSyncKeys, ...(deleteData ? [garminBindingKey] : [])] } : {}),
       metaWrites: {
         [pendingWearableDisconnectMetaKey(adapterId)]: {
           adapterId, deleteData, createdAt: Date.now(),
@@ -631,8 +531,9 @@ async function disconnectWearableLocked(adapterId: string, { deleteData = true, 
         ...recoveryJournal,
       } : recoveryJournal,
     );
-    credentialCache.delete(credentialCacheKey(profileId, adapterId));
-    clearLocalWearableCredential(profileId, adapterId, generation);
+    clearCachedCredential(profileId, adapterId);
+    try { clearLocalWearableCredential(profileId, adapterId, generation); }
+    catch (error) { if (adapterId !== 'garmin') throw error; }
   }
   applyWearableDisconnectToProfile(profileData, adapterId, { deleteData });
   let remainingSources: Record<string, WearableConnectionSummary> | null = null;
@@ -652,7 +553,7 @@ async function disconnectWearableLocked(adapterId: string, { deleteData = true, 
   if (persisted === false) {
     throw new Error('Wearable disconnect could not be persisted for this profile.');
   }
-  if (adapterId === 'google_health') await clearPendingWearableDisconnect(profileId, adapterId);
+  if (adapterId === 'google_health' || adapterId === 'garmin') await clearPendingWearableDisconnect(profileId, adapterId);
 
   if (deleteData && remainingSources && Object.keys(remainingSources).length > 0
     && getActiveProfileId() === profileId && state.importedData === profileData) {
@@ -667,6 +568,14 @@ export async function syncNow(adapterId: string, { force = false } = {}) {
   const profileId = getActiveProfileId();
   const profileData = state.importedData;
   const profileCurrent = () => getActiveProfileId() === profileId && state.importedData === profileData;
+  if (adapterId === 'garmin') {
+    const generation = getConnection('garmin')?.credentialGeneration;
+    try { return await runGarmin(); }
+    catch (error) {
+      if (profileCurrent() && getConnection('garmin')?.credentialGeneration === generation) notifyGarminFailure(error);
+      throw error;
+    }
+  }
   try {
     const res = await incrementalSyncWearable(adapterId, { force });
     if ((res as { skipped?: true }).skipped || !profileCurrent()) return res;
@@ -677,6 +586,7 @@ export async function syncNow(adapterId: string, { force = false } = {}) {
     await syncWearableSummary(profileId, listConnectedSources(), { force });
     return res;
   } catch (e) {
+    if (!profileCurrent()) throw e;
     const displayName = adapterById(adapterId)?.displayName || adapterId;
     if (getErrorCode(e) === 'needs-reauth') {
       showNotification?.(`Your ${displayName} connection has expired. Reconnect it in Settings → Wearables.`, 'error', 5000);
@@ -700,6 +610,17 @@ export async function recoverIfL1Empty(adapterId: string) {
   // every scheduler tick. Wait for them to reconnect before retrying.
   if (conn.needsReauth) return { skipped: true as const, reason: 'needs-reauth' };
   const profileId = getActiveProfileId();
+  if (adapterId === 'garmin') {
+    const data = state.importedData;
+    if (!isWearableAdapterAvailable(adapterId)) return { skipped: true as const, reason: 'deployment-unavailable' };
+    const [pending, completion, cursor] = await garminMetadata(profileId);
+    if (data !== state.importedData || profileId !== getActiveProfileId() || conn !== getConnection(adapterId)) return { skipped: true as const };
+    if (pending || completion) return syncNow('garmin');
+    if (cursor && cursor.rows === 0) return { skipped: true as const, rows: 0 };
+    const rows = await countSource(profileId, adapterId);
+    if (rows || data !== state.importedData || profileId !== getActiveProfileId() || conn !== getConnection(adapterId)) return { skipped: true as const, rows };
+    return runGarmin(BACKFILL_DAYS);
+  }
   const n = await countSource(profileId, adapterId).catch(() => 0);
   if (n > 0) return { skipped: true as const, rows: n };
   if (isDebugMode?.()) console.log(`[wearables] L1 empty for ${adapterId} — recovering via backfill`);
@@ -716,23 +637,31 @@ let _schedulerInstalled = false;
 let _staleSyncInFlight: Promise<void> | null = null;
 
 async function maybeSyncStaleSources() {
+  const profile = getActiveProfileId(), data = state.importedData;
+  const current = () => profile === getActiveProfileId() && data === state.importedData;
   // Wait for the runtime-config fetch (or its 1.5s timeout) so a self-hoster's
   // first scheduled refresh doesn't race the override and call the token
   // endpoint with a stale (hardcoded maintainer) clientId. Hosted users see
   // a no-op since the promise resolves immediately to {} overrides.
   await loadWearableRuntimeConfig();
+  if (!current()) return;
   const sources = getConnections();
   const now = Date.now();
   for (const [sid, conn] of Object.entries(sources)) {
+    if (!current()) return;
     if (!connectionHasCredentials(sid, conn)) continue;
     const adapter = adapterById(sid);
-    if (isWearableRelayUnavailable(adapter)) continue;
-    if (adapter?.hostConfiguredOnly && !isOAuthAdapterConfigured(adapter)) continue;
+    if (!isWearableAdapterAvailable(adapter)) continue;
     if (conn.needsReauth) continue;
     const last = conn.lastSyncAt || 0;
-    if (now - (last as number) < STALE_MS) continue;
     try {
-      await recoverIfL1Empty(sid);
+      if (now - (last as number) < STALE_MS) {
+        if (sid !== 'garmin') continue;
+        const [pending, completion] = await garminMetadata(profile);
+        if (!current() || (!pending && !completion)) continue;
+      }
+      const recovered = await recoverIfL1Empty(sid);
+      if (!current() || (sid === 'garmin' && !('skipped' in recovered))) continue;
       await syncNow(sid);
     } catch (e) { if (isDebugMode?.()) console.warn(`[wearables] scheduled sync ${sid} failed:`, getErrorMessage(e)); }
   }
@@ -764,8 +693,9 @@ const RUNTIME_CONFIG_TIMEOUT_MS = 1500, RUNTIME_CONFIG_FETCH_TIMEOUT_MS = 10000;
 let _runtimeConfigFetchPromise: Promise<void> | null = null;
 let _runtimeConfigPromise: Promise<void> | null = null;
 export function loadWearableRuntimeConfig(options: { waitForFetch?: boolean } = {}) {
-  if (isOfficialGetbasedHost()) return Promise.resolve();
+  if (isOfficialGetbasedHost()) { applyGarminConfigured(false); return Promise.resolve(); }
   if (!_runtimeConfigFetchPromise) {
+    applyGarminConfigured(false);
     let loaded = false;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), RUNTIME_CONFIG_FETCH_TIMEOUT_MS);
@@ -773,15 +703,20 @@ export function loadWearableRuntimeConfig(options: { waitForFetch?: boolean } = 
       try {
         const res = await fetch(getProxyApiUrl(), {
           method: 'POST',
+          redirect: 'error', cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ wearable_runtime_config: true }),
           signal: controller.signal,
         });
         if (!res.ok) return;
-        const data = await res.json();
-        if (data && data.overrides) applyOAuthOverrides(data.overrides);
-        if (data && data.configured) applyOAuthConfigured(data.configured);
-        loaded = true;
+        const data: unknown = await res.json();
+        if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+        if ('overrides' in data) applyOAuthOverrides(data.overrides);
+        if (!('configured' in data) || !data.configured || typeof data.configured !== 'object' || Array.isArray(data.configured)) return;
+        applyOAuthConfigured(data.configured);
+        const flag = 'garmin' in data.configured ? data.configured.garmin : undefined;
+        applyGarminConfigured(!controller.signal.aborted && flag);
+        loaded = !controller.signal.aborted && typeof flag === 'boolean';
       } catch { /* offline / proxy missing — silently fall back to hardcoded */ }
     })().finally(() => {
       clearTimeout(timeoutId);

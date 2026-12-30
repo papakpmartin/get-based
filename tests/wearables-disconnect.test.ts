@@ -20,7 +20,7 @@ const MOCKED_MODULES = [
 function credentialVaultModule(overrides = {}) {
   return {
     usesWearableCredentialVault: vi.fn(adapterId => [
-      'oura', 'whoop', 'withings', 'ultrahuman', 'fitbit', 'google_health', 'polar',
+      'oura', 'whoop', 'withings', 'ultrahuman', 'fitbit', 'google_health', 'polar', 'garmin',
     ].includes(adapterId)),
     wearableCredentialDisconnectedError: vi.fn((displayName = 'Wearable') => {
       const error: OAuthError = new Error(`${displayName} is disconnected.`);

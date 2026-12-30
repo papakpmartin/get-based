@@ -20,7 +20,7 @@ export interface WearablesRow {
   status: string;
   updated: string;
   tone: 'secondary' | 'success' | 'danger';
-  detail: 'none' | 'setup' | 'legacy' | 'unavailable' | 'oauth' | 'apple' | 'manual';
+  detail: 'none' | 'setup' | 'legacy' | 'unavailable' | 'oauth' | 'credentials' | 'apple' | 'manual';
   startOpen: boolean;
   identity: string;
   meta: string;
@@ -38,13 +38,19 @@ export interface WearablesSettingsSnapshot {
   groups: { id: string; title: string; hint: string; rows: WearablesRow[] }[];
 }
 export interface WearablesImportProgress { message: string; percent: number; failed?: boolean }
+export type GarminPromptSpec = { kind: 'credentials' }
+  | { kind: 'mfa'; method: import('../shared/garmin-contract.js').GarminMethod; expiresAt: number; error?: 'invalid-code' };
+export type GarminPromptAnswer = { kind: 'credentials'; email: string; password: string } | { kind: 'mfa'; code: string };
 export interface WearablesSettingsComponentView {
+  requestGarminPrompt(spec: GarminPromptSpec, signal: AbortSignal): Promise<GarminPromptAnswer | null>;
+  setGarminProgress(message: string | null): void;
   update(snapshot: WearablesSettingsSnapshot): void;
   setManualCounts(message: string): void;
   setPending(adapterId: string, pending: boolean): void;
   setImportProgress(progress: WearablesImportProgress | null): void;
 }
 export interface WearablesSettingsView extends WearablesSettingsComponentView {
+  readonly disposed: AbortSignal;
   isCurrent(): boolean;
   profileId: string;
 }

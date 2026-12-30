@@ -24,7 +24,7 @@ const DB_VERSION = 1;
 const STORE_DAILY = 'daily-metrics';
 const STORE_META = 'meta';
 const DEVICE_LOCAL_KEY_META = 'credential-vault-key:v1';
-const ALWAYS_DEVICE_ENCRYPTED_SOURCES = new Set(['google_health', 'whoop']);
+const ALWAYS_DEVICE_ENCRYPTED_SOURCES = new Set(['google_health', 'whoop', 'garmin']);
 const deviceLocalEncoder = new TextEncoder();
 const deviceLocalDecoder = new TextDecoder();
 
@@ -557,6 +557,11 @@ export async function getMetaVersioned<T = unknown>(profileId: string, key: stri
 }
 
 export async function setMetaVersioned(profileId: string, key: string, value: unknown, versionKey: string, expectedVersion: number | null = null) {
+  return updateMetaVersioned(profileId, versionKey, expectedVersion, { [key]: value });
+}
+
+export async function updateMetaVersioned(profileId: string, versionKey: string, expectedVersion: number | null,
+  writes: Record<string, unknown>, deletes: readonly string[] = [], bump = false) {
   const db = await openWearablesDB(profileId);
   const tx = db.transaction(STORE_META, 'readwrite');
   const done = txPromise(tx);
@@ -568,7 +573,9 @@ export async function setMetaVersioned(profileId: string, key: string, value: un
     const rawVersion = request.result?.v;
     version = Number.isSafeInteger(rawVersion) ? rawVersion as number : 0;
     if (expectedVersion !== null && version !== expectedVersion) return;
-    store.put({ k: key, v: value, updatedAt: Date.now() });
+    if (bump) store.put({ k: versionKey, v: ++version, updatedAt: Date.now() });
+    for (const key of deletes) store.delete(key);
+    for (const [k, v] of Object.entries(writes)) store.put({ k, v, updatedAt: Date.now() });
     saved = true;
   };
   await done;

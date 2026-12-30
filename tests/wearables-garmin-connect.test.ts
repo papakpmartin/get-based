@@ -1,0 +1,289 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { WearableProfileMutation } from '../js/wearable-persistence-types.js';
+import { applyGarminConfigured, isWearableAdapterAvailable } from '../js/wearable-adapters.js';
+import { backfillWearable, beginConnectCredentials, cancelCredentialsConnect, completeConnectCredentials,
+  disconnectWearable, finalizeCredentialsConnect, getConnection, listConnectedSources, loadWearableRuntimeConfig,
+  recoverIfL1Empty, recoverPendingWearableDisconnect, syncNow, syncStaleWearablesNow } from '../js/wearables-connect.js';
+import { countSource, getDaily, getMeta, openWearablesDB, setMeta, updateMetaVersioned } from '../js/wearables-store.js';
+import { garminBindingKey, garminCompletionKey, garminPendingKey, garminSyncKeys, markLocalWearableCredential,
+  readGarminVault, replaceGarminVault, wearableCredentialGenerationKey } from '../js/wearables-credential-vault.js';
+
+const fixture = vi.hoisted(() => ({ profile: '', data: {} as WearableProfileMutation,
+  save: vi.fn(async (_id: string, _data: WearableProfileMutation) => true), notify: vi.fn() }));
+vi.mock('../js/data.js', () => ({ saveImportedData: vi.fn(), saveImportedDataForProfile: fixture.save }));
+vi.mock('../js/state.js', () => ({ state: { get importedData() { return fixture.data; }, get currentProfile() { return fixture.profile; } } }));
+vi.mock('../js/profile.js', () => ({ getActiveProfileId: () => fixture.profile }));
+vi.mock('../js/utils.js', () => ({ showNotification: fixture.notify, isDebugMode: () => false }));
+vi.mock('../shared/garmin-contract.js', async original => ({
+  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v1',
+}));
+
+const today = '2026-04-01', cursor = 'last-sync:garmin', key = wearableCredentialGenerationKey('garmin');
+const grant = { kind: 'authorized', access_token: 'new-secret', token_type: 'Bearer', expires_in: 3600 };
+const identity = { profileId: 77, displayName: 'private_name' };
+const remote = vi.fn<typeof fetch>();
+const days: string[] = [];
+let profile: string, serial = 0;
+let daily: (day: string) => Response | Promise<Response>;
+const measured = (calendarDate: string) => Response.json({ calendarDate, totalSteps: 1000 });
+const empty = () => new Response(null, { status: 204 });
+const meta = (name: string) => getMeta(profile, name);
+const vault = () => readGarminVault(profile);
+const connection = () => getConnection('garmin');
+function delayedResponse() {
+  let resolve!: (value: Response) => void;
+  const promise = new Promise<Response>(done => { resolve = done; });
+  return { promise, resolve };
+}
+async function login() {
+  const handle = await beginConnectCredentials();
+  await completeConnectCredentials(handle, 'test@example.test', 'password');
+  return handle;
+}
+async function seed() {
+  const generation = await replaceGarminVault(profile, 0, 77, { accessToken: 'old-secret', expiresAt: Date.now() + 3600000 }, () => {});
+  markLocalWearableCredential(profile, 'garmin', generation);
+  fixture.data.wearableConnections = { garmin: { credentialGeneration: generation, hasStoredCredentials: true, connectedAt: Date.now(), lastSyncAt: 0 } };
+}
+beforeEach(() => {
+  profile = fixture.profile = `garmin-test-${++serial}`;
+  fixture.data = { wearableConnections: {} };
+  fixture.save.mockReset(); fixture.notify.mockClear();
+  vi.useFakeTimers({ now: Date.parse(`${today}T12:00Z`), toFake: ['Date'] });
+  localStorage.clear();
+  days.length = 0;
+  daily = measured;
+  applyGarminConfigured(true);
+  vi.stubGlobal('fetch', remote.mockReset().mockImplementation(async (_url, init) => {
+    vi.setSystemTime(Date.now() + 1000);
+    const request: Record<string, unknown> = JSON.parse(String(init?.body));
+    if (request.wearable_runtime_config) return Response.json({ configured: { garmin: true } });
+    if (request.garmin_credentials) return Response.json(grant);
+    if (typeof request.url !== 'string') throw new Error('Unexpected request');
+    const day = new URL(request.url).searchParams.get('calendarDate');
+    if (!day) return Response.json(identity);
+    days.push(day);
+    return daily(day);
+  }));
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('clears failed or malformed capabilities and retries the runtime fetch', async () => {
+  remote.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(Response.json({ configured: {} }))
+    .mockResolvedValueOnce(Response.json({ configured: { garmin: 'true' } }));
+  for (const expected of [false, false, false, true]) {
+    await loadWearableRuntimeConfig({ waitForFetch: true });
+    expect(isWearableAdapterAvailable('garmin')).toBe(expected);
+  }
+  expect(remote).toHaveBeenCalledTimes(4);
+});
+
+it('publishes only durable metadata, encrypts the vault, binding and history, then overlaps seven days', async () => {
+  const handle = await login();
+  expect(connection()).toBeNull();
+  fixture.save.mockImplementationOnce(async (id, data) => {
+    expect(id).toBe(profile); expect(data).toBe(fixture.data);
+    expect(listConnectedSources()).toEqual({}); expect(fixture.notify).not.toHaveBeenCalled();
+    return true;
+  });
+  const result = await finalizeCredentialsConnect(handle);
+  expect(result.generation).toBe(1);
+  expect(await result.history).toMatchObject({ startDate: '2026-01-02', endDate: today, daysChecked: 90, rows: 90 });
+  expect(remote).toHaveBeenCalledTimes(93);
+  expect(await vault()).toMatchObject({ version: 1, accountId: 77, token: { accessToken: 'new-secret' } });
+  expect(JSON.stringify([fixture.data, fixture.notify.mock.calls])).not.toMatch(/private_name|profileId|accountId|secret|password|example.test|expiresAt/);
+  expect(fixture.data.wearableSummary?.sources?.garmin).toBeDefined();
+  for (const name of [garminBindingKey, 'credential-vault-record:v1:garmin']) expect(await meta(name)).toHaveProperty('ciphertext');
+  const db = await openWearablesDB(profile);
+  const request = db.transaction('daily-metrics').objectStore('daily-metrics').get(['garmin', today]);
+  const raw: unknown = await new Promise(resolve => { request.onsuccess = () => resolve(request.result); });
+  expect(raw).toHaveProperty('_devicePayload'); expect(raw).not.toHaveProperty('steps');
+  expect(await getDaily(profile, 'garmin', today)).toMatchObject({ steps: 1000 });
+  expect(await syncNow('garmin')).toMatchObject({ daysChecked: 7, startDate: '2026-03-26', rows: 7 });
+  expect(await countSource(profile, 'garmin')).toBe(90);
+});
+
+it('discards an incomplete chunk and resumes before the overlap even when the profile looks fresh', async () => {
+  await seed();
+  daily = day => days.length === 10 ? new Response(null, { status: 403 }) : measured(day);
+  await expect(backfillWearable('garmin', 16)).rejects.toMatchObject({ status: 403, resumeDate: '2026-03-24' });
+  expect(await meta(garminPendingKey)).toEqual({ generation: 1, startDate: '2026-03-17', endDate: today, rows: 7, nextDate: '2026-03-24' });
+  expect(await countSource(profile, 'garmin')).toBe(7);
+  expect(await meta(cursor)).toBeNull(); expect(connection()?.lastSyncAt).toBe(0);
+  expect(fixture.data.wearableSummary).toBeUndefined();
+  fixture.data = structuredClone(fixture.data); connection()!.lastSyncAt = Date.now();
+  await syncStaleWearablesNow();
+  expect(days[10]).toBe('2026-03-24'); expect(days).toHaveLength(19);
+  expect(await meta(cursor)).toMatchObject({ generation: 1, daysChecked: 16, rows: 16 });
+  expect(await meta(garminPendingKey)).toBeNull();
+});
+
+it('rejects invalid lengths before writing pending state and never replays a password on expiry', async () => {
+  await seed();
+  for (const length of [0, 91, -1, 2.5, NaN]) await expect(backfillWearable('garmin', length)).rejects.toThrow('invalid-input');
+  expect(await meta(garminPendingKey)).toBeNull();
+  vi.setSystemTime(Date.now() + 3540000);
+  await expect(syncNow('garmin')).rejects.toThrow('needs-reauth');
+  expect(connection()?.needsReauth).toBe(true);
+  expect(remote).not.toHaveBeenCalled();
+  expect(await meta(cursor)).toBeNull();
+});
+
+it('leaves an existing connection intact on invalid login, then fences old pending work on successful reconnect', async () => {
+  await seed();
+  daily = () => new Response(null, { status: 403 });
+  await expect(backfillWearable('garmin', 2)).rejects.toMatchObject({ status: 403 });
+  const first = await beginConnectCredentials();
+  remote.mockResolvedValueOnce(Response.json({ code: 'invalid-credentials' }, { status: 401 }));
+  await expect(completeConnectCredentials(first, 'test@example.test', 'password')).rejects.toThrow('invalid-credentials');
+  expect(connection()?.needsReauth).toBeFalsy();
+  expect((await vault()).token?.accessToken).toBe('old-secret');
+  expect(await meta(garminPendingKey)).toMatchObject({ generation: 1 });
+  vi.setSystemTime(Date.now() + 1000);
+  daily = empty;
+  const result = await finalizeCredentialsConnect(await login());
+  expect(await result.history).toMatchObject({ rows: 0, daysChecked: 90 });
+  expect(await meta(cursor)).toMatchObject({ generation: 2 });
+  expect(await meta(garminPendingKey)).toBeNull();
+});
+
+it('repairs failed freshness writes without refetching or repeating a confirmed empty backfill', async () => {
+  await seed(); daily = empty;
+  fixture.save.mockResolvedValueOnce(false);
+  await expect(backfillWearable('garmin', 3)).rejects.toThrow('storage-failure');
+  expect(connection()?.lastSyncAt).toBe(0);
+  expect(await meta(garminCompletionKey)).toEqual(await meta(cursor));
+  expect(await meta(garminPendingKey)).toBeNull();
+  expect(await syncNow('garmin')).toMatchObject({ daysChecked: 3, rows: 0 });
+  expect(await meta(garminCompletionKey)).toBeNull();
+  expect(connection()?.lastSyncAt).toBeTruthy();
+  expect(await recoverIfL1Empty('garmin')).toMatchObject({ skipped: true });
+  expect(days).toHaveLength(3);
+});
+
+it('catches up a resumed old window in bounded passes without dropping dates', async () => {
+  await seed(); daily = empty;
+  await setMeta(profile, garminPendingKey, { generation: 1, nextDate: '2025-12-31', startDate: '2025-12-31', endDate: '2026-01-01', rows: 0 });
+  await expect(syncNow('garmin')).resolves.toMatchObject({ rows: 0, daysChecked: 92, endDate: today });
+  expect(new Set(days).size).toBe(92); expect(days.at(-1)).toBe(today);
+  expect(await meta(cursor)).toMatchObject({ endDate: today });
+});
+
+it.each([401, 403, 429, 500])('does not advance coverage on HTTP %i', async status => {
+  await seed();
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  daily = () => {
+    if (status === 500 && days.length === 1) {
+      vi.useFakeTimers({ now: Date.now(), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      setImmediate(() => vi.advanceTimersByTime(1000));
+    }
+    return new Response(null, { status });
+  };
+  await expect(syncNow('garmin')).rejects.toMatchObject(status === 401 ? { code: 'needs-reauth' } : { status });
+  expect(!!connection()?.needsReauth).toBe(status === 401);
+  expect(connection()?.lastSyncAt).toBe(0); expect(await meta(cursor)).toBeNull();
+  expect(days).toHaveLength(status === 500 ? 2 : 1);
+  expect(fixture.notify).toHaveBeenCalledOnce();
+  if (status === 429) expect(localStorage.getItem('garmin-cooldown:v1')).toBe(String(Date.now() + 60000));
+});
+
+it.each(['profile', 'marker', 'throw'])('restores the previous connection behind a new fence on %s failure', async failure => {
+  await seed();
+  const handle = await login();
+  if (failure === 'profile') fixture.save.mockResolvedValueOnce(false);
+  if (failure === 'throw') fixture.save.mockRejectedValueOnce(new Error('private'));
+  if (failure === 'marker') {
+    const set = localStorage.setItem.bind(localStorage);
+    vi.spyOn(localStorage, 'setItem').mockImplementation((k, v) => {
+      if (k.includes('credential-local:') && v === '2') throw new Error('quota');
+      set(k, v);
+    });
+  }
+  await expect(finalizeCredentialsConnect(handle)).rejects.toThrow('storage-failure');
+  expect(await vault()).toMatchObject({ version: 3, token: { accessToken: 'old-secret' } });
+  expect(connection()?.credentialGeneration).toBe(3); expect(listConnectedSources()).toHaveProperty('garmin');
+  expect(fixture.notify).not.toHaveBeenCalled(); expect(days).toHaveLength(0);
+});
+
+it.each(['switch', 'disconnect', 'replace'])('rejects a delayed account lookup after %s', async action => {
+  const handle = await login();
+  const gate = delayedResponse();
+  remote.mockImplementationOnce(() => gate.promise);
+  const rejected = expect(finalizeCredentialsConnect(handle)).rejects.toThrow('cancelled');
+  await vi.waitFor(() => expect(remote).toHaveBeenCalledTimes(2));
+  if (action === 'switch') fixture.data = { wearableConnections: {} };
+  if (action === 'disconnect') await disconnectWearable('garmin');
+  if (action === 'replace') cancelCredentialsConnect(await beginConnectCredentials());
+  gate.resolve(Response.json(identity)); await rejected;
+  expect(connection()).toBeNull(); expect((await vault()).token).toBeNull();
+  expect(fixture.notify).not.toHaveBeenCalled();
+});
+
+it.each(['switch', 'disconnect', 'replace'])('rolls back a delayed profile save on %s and suppresses stale notices', async action => {
+  const handle = await login();
+  const gate = delayedResponse();
+  fixture.save.mockImplementationOnce(async () => (await gate.promise).ok);
+  const pending = expect(finalizeCredentialsConnect(handle)).rejects.toThrow('cancelled');
+  await vi.waitFor(() => expect(fixture.save).toHaveBeenCalledOnce());
+  const original = fixture.data;
+  if (action === 'switch') { fixture.profile = 'other'; fixture.data = { wearableConnections: {} }; }
+  const disconnect = action === 'disconnect' ? disconnectWearable('garmin') : undefined;
+  const replacement = action === 'replace' ? beginConnectCredentials() : undefined;
+  gate.resolve(empty()); await pending; await disconnect;
+  if (replacement) cancelCredentialsConnect(await replacement);
+  expect((await vault()).token).toBeNull();
+  expect(original.wearableConnections?.garmin).toBeUndefined();
+  expect(connection()).toBeNull();
+  expect(fixture.save.mock.calls.every(([id, data]) => id === profile && data === original)).toBe(true);
+  expect(fixture.notify).not.toHaveBeenCalled(); expect(days).toHaveLength(0);
+});
+
+it('aborts queued commits after a new generation even on a zero-row response', async () => {
+  await seed();
+  daily = async () => { await replaceGarminVault(profile, 1, 77, null, () => {}); return empty(); };
+  await expect(backfillWearable('garmin', 1)).rejects.toThrow('disconnected');
+  expect((await updateMetaVersioned(profile, key, 1, { [cursor]: {} })).saved).toBe(false);
+  expect(await meta(cursor)).toBeNull(); expect(connection()?.lastSyncAt).toBe(0);
+});
+
+it('fences active reads immediately and resolves a failed disconnect journal before reconnect', async () => {
+  await seed();
+  const gate = delayedResponse();
+  daily = () => gate.promise;
+  const rejected = expect(syncNow('garmin')).rejects.toThrow(/disconnected|cancelled/);
+  await vi.waitFor(() => expect(days).toHaveLength(1));
+  fixture.save.mockResolvedValueOnce(false);
+  await expect(disconnectWearable('garmin')).rejects.toThrow('could not be persisted');
+  gate.resolve(measured(today)); await rejected;
+  expect(await countSource(profile, 'garmin')).toBe(0); expect(fixture.notify).not.toHaveBeenCalled();
+  const journal = 'pending-profile-disconnect:v1:garmin';
+  expect(await meta(journal)).toBeTruthy();
+  cancelCredentialsConnect(await beginConnectCredentials());
+  expect(await meta(journal)).toBeNull();
+});
+
+it('retains the encrypted account binding only on keep-data, and purges locally even when disabled', async () => {
+  await seed(); await backfillWearable('garmin', 1);
+  await disconnectWearable('garmin', { deleteData: false });
+  expect(await vault()).toEqual({ version: 2, accountId: 77, token: null });
+  expect(await countSource(profile, 'garmin')).toBe(1);
+  for (const name of garminSyncKeys) expect(await meta(name)).toBeNull();
+  const handle = await login();
+  remote.mockResolvedValueOnce(Response.json({ ...identity, profileId: 78 }));
+  await expect(finalizeCredentialsConnect(handle)).rejects.toThrow('account-mismatch');
+  applyGarminConfigured(false);
+  await disconnectWearable('garmin');
+  expect(await vault()).toEqual({ version: 3, accountId: null, token: null });
+  expect(await countSource(profile, 'garmin')).toBe(0);
+});
+
+it('replays both journals independently and creates purge tombstones', async () => {
+  const ids = ['google_health', 'garmin'];
+  fixture.data.changeHistory = ids.map((source, i) => ({ source, type: 'wearable', ts: Date.now() + i, kind: 'trend-flip', metricId: 'steps' }));
+  for (const adapterId of ids) await setMeta(profile, `pending-profile-disconnect:v1:${adapterId}`, { adapterId, deleteData: true });
+  fixture.save.mockRejectedValueOnce(new Error('failed'));
+  expect(await recoverPendingWearableDisconnect(profile, fixture.data)).toBe(true);
+  expect(await meta('pending-profile-disconnect:v1:google_health')).toBeTruthy();
+  expect(await meta('pending-profile-disconnect:v1:garmin')).toBeNull();
+  expect(fixture.data._deleted?.changeHistory).toHaveLength(2);
+});

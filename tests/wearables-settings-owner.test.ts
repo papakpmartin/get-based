@@ -2,16 +2,16 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const ports=vi.hoisted(()=>({
   profileId:'profile-a',state:{importedData:{wearableConnections:{}}},
-  view:{profileId:'profile-a',isCurrent:vi.fn(),update:vi.fn(),setManualCounts:vi.fn(),setPending:vi.fn(),setImportProgress:vi.fn()},
+  view:{profileId:'profile-a',disposed:new AbortController().signal,isCurrent:vi.fn(),update:vi.fn(),setManualCounts:vi.fn(),setPending:vi.fn(),setImportProgress:vi.fn(),requestGarminPrompt:vi.fn(),setGarminProgress:vi.fn()},
   confirm:vi.fn(),config:vi.fn(),range:vi.fn(),deleteManual:vi.fn(),manualSummary:vi.fn(),disconnect:vi.fn(),sync:vi.fn(),backfill:vi.fn(),summary:vi.fn(),oauth:vi.fn(),navigate:vi.fn(),notify:vi.fn(),withdraw:vi.fn(),
 }));
 vi.mock('../js/state.js',()=>({state:ports.state}));
 vi.mock('../js/profile.js',()=>({getActiveProfileId:()=>ports.profileId}));
 vi.mock('../js/utils.js',()=>({showNotification:ports.notify,showConfirmDialog:ports.confirm}));
 vi.mock('../js/url-safety.js',()=>({SELF_HOSTED_WEARABLE_MESSAGE:'Self-host only',isOfficialGetbasedHost:()=>false}));
-vi.mock('../js/wearable-adapters.js',()=>({adapterById:(id:string)=>({id,displayName:id,authType:'oauth2'}),visibleAdapters:()=>[],getOAuthClientId:()=>'',isOAuthAdapterConfigured:()=>true,isWearableRelayUnavailable:()=>false}));
+vi.mock('../js/wearable-adapters.js',()=>({adapterById:(id:string)=>({id,displayName:id,authType:id==='garmin'?'credentials':'oauth2'}),visibleAdapters:()=>[],getOAuthClientId:()=>'',isOAuthAdapterConfigured:()=>true,isWearableAdapterAvailable:()=>true,isWearableRelayUnavailable:()=>false}));
 vi.mock('../js/wearables-settings-groups.js',()=>({requestHostedWearableRelayConsent:vi.fn(),withdrawHostedWearableRelayConsent:ports.withdraw}));
-vi.mock('../js/wearables-connect.js',()=>({beginConnectOAuth:ports.oauth,backfillWearable:ports.backfill,disconnectWearable:ports.disconnect,syncNow:ports.sync,listConnectedSources:()=>({}),loadWearableRuntimeConfig:ports.config}));
+vi.mock('../js/wearables-connect.js',()=>({getConnection:()=>({credentialGeneration:1}),beginConnectCredentials:vi.fn(),completeConnectCredentials:vi.fn(),completeCredentialsMfa:vi.fn(),cancelCredentialsConnect:vi.fn(),finalizeCredentialsConnect:vi.fn(),beginConnectOAuth:ports.oauth,backfillWearable:ports.backfill,disconnectWearable:ports.disconnect,syncNow:ports.sync,listConnectedSources:()=>({}),loadWearableRuntimeConfig:ports.config}));
 vi.mock('../js/wearables-summary.js',()=>({syncWearableSummary:ports.summary}));
 vi.mock('../js/wearables-store.js',()=>({getDailyRange:ports.range}));
 vi.mock('../js/wearables-manual.js',()=>({deleteAllManualMetrics:ports.deleteManual,refreshManualSummary:ports.manualSummary}));
@@ -46,6 +46,17 @@ it('keeps a single destructive attempt pending and releases its owned UI after f
 });
 it('does not start OAuth after a switched-profile runtime configuration reply',async()=>{
   ports.config.mockImplementation(async()=>{switchProfile();});await actions.handleWearableConnect('oura');expect(ports.oauth).not.toHaveBeenCalled();
+});
+it('requires Garmin coverage and a current owner before reporting success',async()=>{
+  await actions.handleWearableSyncNow('garmin');
+  expect(ports.view.setGarminProgress).toHaveBeenLastCalledWith(expect.stringContaining('incomplete'));
+  ports.backfill.mockResolvedValueOnce({rows:0,daysChecked:90});
+  await actions.handleWearableBackfill('garmin');
+  expect(ports.view.setGarminProgress).toHaveBeenLastCalledWith(expect.stringContaining('90 days checked, 0 days imported'));
+  expect(ports.summary).not.toHaveBeenCalled();
+  ports.sync.mockImplementationOnce(async()=>{switchProfile();return {rows:2,daysChecked:7};});
+  await actions.handleWearableSyncNow('garmin');
+  expect(ports.navigate).toHaveBeenCalledOnce();
 });
 it('does not derive or navigate a replacement profile after history or sync replies',async()=>{
   ports.backfill.mockImplementation(async()=>{switchProfile();return {rows:3};});await actions.handleWearableBackfill('oura');

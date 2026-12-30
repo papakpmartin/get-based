@@ -360,6 +360,8 @@ const APP_SHELL = [ // Includes dynamic chat and Knowledge Base modules for firs
   '/js/wearables-oura.js', '/js/wearables-oura-auth.js', '/js/wearables-withings.js', '/js/wearables-withings-auth.js',
   '/js/wearables-ultrahuman.js', '/js/wearables-ultrahuman-auth.js', '/js/wearables-whoop.js', '/js/wearables-whoop-auth.js',
   '/js/wearables-fitbit.js', '/js/wearables-fitbit-auth.js', '/js/wearables-polar.js', '/js/wearables-polar-auth.js',
+  '/js/wearables-garmin.js', '/js/wearables-garmin-auth.js', '/shared/garmin-contract.js',
+  '/js/wearables-garmin-connect.js', '/js/wearables-connection-state.js',
   '/js/wearables-google-health.js', '/js/wearables-google-health-auth.js', '/js/wearables-credential-vault.js', '/js/wearables-apple-health-runtime.js',
   '/js/wearables-apple-health.js', '/js/wearables-apple-health-parser.js', '/js/wearables-manual.js', '/js/wearables-manual-sync.js', '/js/brand-assets.js',
   '/js/modal-lifecycle.js', '/js/modal-focusable.js', '/js/sun.js', '/js/sun-location.js',

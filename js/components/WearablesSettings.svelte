@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import GarminPrompt from './wearables/GarminPrompt.svelte';
+  import type { GarminPromptSpec, GarminPromptAnswer } from '../wearables-settings-contract.js';
   import type { WearablesSettingsSnapshot, WearablesAction, WearablesRow, WearablesImportProgress } from '../wearables-settings-contract.js';
   import { WEARABLES_HELP, WEARABLES_FOCUS, WEARABLES_SUMMARY, WEARABLES_BUTTON, WEARABLES_CONNECT, WEARABLES_BUTTON_TONE } from '../wearables-settings-classes.js';
   let { initial }: { initial: WearablesSettingsSnapshot } = $props();
@@ -10,8 +12,29 @@
   let opened = $state(new Set<string>());
   let toggled = $state(new Set<string>());
   let light = $state(false);
+  let garminProgress = $state<string | null>(null);
+  let prompt = $state.raw<{ spec: GarminPromptSpec; finish: (answer: GarminPromptAnswer | null) => void } | null>(null);
+  export function setGarminProgress(message: string | null): void { garminProgress = message; }
+  export function requestGarminPrompt(spec: GarminPromptSpec, signal: AbortSignal): Promise<GarminPromptAnswer | null> {
+    prompt?.finish(null);
+    if (signal.aborted) return Promise.resolve(null);
+    return new Promise(resolve => {
+      const abort = () => finish(null);
+      const finish = (answer: GarminPromptAnswer | null) => {
+        if (prompt?.finish !== finish) return;
+        signal.removeEventListener('abort', abort);
+        prompt = null;
+        resolve(answer);
+      };
+      prompt = { spec, finish };
+      signal.addEventListener('abort', abort, { once: true });
+    });
+  }
   export function update(next: WearablesSettingsSnapshot): void {
-    if (next.profileId !== snapshot.profileId) { opened = new Set(); toggled = new Set(); pending = new Set(); progress = null; manualCounts = 'Counting readings…'; }
+    if (next.profileId !== snapshot.profileId) {
+      prompt?.finish(null); garminProgress = null;
+      opened = new Set(); toggled = new Set(); pending = new Set(); progress = null; manualCounts = 'Counting readings…';
+    }
     snapshot = next;
   }
   export function setManualCounts(message: string): void { manualCounts = message; }
@@ -32,11 +55,12 @@
     refresh();
     const observer = new MutationObserver(refresh);
     observer.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-sunset-mode'] });
-    return () => observer.disconnect();
+    return () => { prompt?.finish(null); observer.disconnect(); };
   });
 </script>
 {#snippet actionButton(item: WearablesAction, rowId: string, compactRow = false)}
-  <button type="button" class={`${compactRow ? WEARABLES_CONNECT : WEARABLES_BUTTON} ${WEARABLES_BUTTON_TONE[item.tone || 'primary']} ${pending.has(rowId) ? 'is-syncing' : ''}`} data-wearable-settings-action={item.action} data-wearable-settings-adapter={item.adapter} data-wearable-settings-stop-propagation="true" aria-label={item.ariaLabel} title={item.title} disabled={pending.has(rowId) || (rowId === 'apple_health' && !!progress && !progress.failed && progress.percent < 100)}>
+  {@const busy = rowId === 'garmin' ? pending.has('garmin-disconnect') || (pending.has(rowId) && item.action !== 'disconnect') : pending.has(rowId)}
+  <button type="button" class={`${compactRow ? WEARABLES_CONNECT : WEARABLES_BUTTON} ${WEARABLES_BUTTON_TONE[item.tone || 'primary']} ${busy ? 'is-syncing' : ''}`} data-wearable-settings-action={item.action} data-wearable-settings-adapter={item.adapter} data-wearable-settings-stop-propagation="true" aria-label={item.ariaLabel} title={item.title} disabled={busy || (rowId === 'apple_health' && !!progress && !progress.failed && progress.percent < 100)}>
     {#if item.action === 'sync-now'}<svg class="wearable-action-icon gb:wearables:shrink-0" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><polyline points="21 4 21 12 13 12"/></svg>{/if}
     <span>{item.label}{#if item.hint}<span class="wearable-action-hint gb:wearables:block gb:wearables:text-[10px] gb:wearables:font-normal gb:wearables:text-inherit gb:wearables:ml-0">{item.hint}</span>{/if}</span>
   </button>
@@ -78,6 +102,10 @@
   </div>
 {/snippet}
 <div data-wearables-view class="gb:wearables:[&_[hidden]]:hidden">
+  {#key prompt}
+    {#if prompt}<GarminPrompt spec={prompt.spec} finish={prompt.finish} />{/if}
+  {/key}
+  <div role="status" class={WEARABLES_HELP}>{garminProgress ?? ''}</div>
   <div class="settings-action-row wearable-visibility-row gb:wearables:mb-4"><div class="settings-copy"><div class="settings-copy-title">Show wearable data on the dashboard</div><div class="settings-copy-desc gb:wearables:text-secondary">Turn this off to hide readings from connected services. Manual weight, blood pressure, and pulse entries stay visible.</div></div>
     <label class="gb:wearables:inline-flex gb:wearables:items-center gb:wearables:justify-center gb:wearables:w-8 gb:wearables:h-7 gb:wearables:[@media(pointer:coarse)]:size-11 gb:wearables:shrink-0 gb:wearables:cursor-pointer"><input type="checkbox" id="wearables-strip-hidden-toggle" aria-label="Show wearable data on the dashboard" checked={!snapshot.stripHidden} data-wearable-settings-input="strip-hidden" class="gb:peer gb:wearables:sr-only"><span aria-hidden="true" class="gb:wearables:relative gb:wearables:block gb:wearables:w-8 gb:wearables:h-[18px] gb:wearables:rounded-full gb:wearables:bg-line gb:wearables:transition-colors gb:wearables:motion-reduce:transition-none gb:wearables:peer-checked:bg-accent gb:wearables:peer-focus-visible:outline-2 gb:wearables:peer-focus-visible:outline-offset-2 gb:wearables:peer-focus-visible:outline-accent gb:wearables:before:content-[''] gb:wearables:before:absolute gb:wearables:before:top-0.5 gb:wearables:before:left-0.5 gb:wearables:before:size-3.5 gb:wearables:before:rounded-full gb:wearables:before:bg-[var(--bg-primary)] gb:wearables:peer-checked:before:translate-x-3.5"></span></label>
   </div>

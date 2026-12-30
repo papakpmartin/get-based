@@ -7,6 +7,16 @@ import { buildWearablesSettingsSnapshot } from '../js/wearables-settings-view.js
 import { summarizeWearableConnections } from '../js/wearables-connection-summaries.js';
 import { _resetOAuthOverrides,applyOAuthOverrides,applyOAuthConfigured } from '../js/wearable-adapters.js';
 beforeEach(()=>{ports.connections={};ports.connected={};_resetOAuthOverrides();localStorage.clear();});
+it('hides disabled Garmin unless removable and never projects Garmin account fields',()=>{
+  const garmin=()=>buildWearablesSettingsSnapshot('profile-a',false).groups.flatMap(group=>group.rows).find(row=>row.id==='garmin');
+  expect(garmin()).toBeUndefined();
+  ports.connections.garmin={connectedAt:'2026-06-01',needsReauth:true,account:{email:'secret@example.test',identity:'secret',userId:'secret'},accessToken:'secret'};
+  ports.connected.garmin={connectedSince:'2026-06-01'};
+  const row=garmin()!;
+  expect(row.detail).toBe('credentials');expect(row.status).toBe('Sync paused');
+  expect(row.primaryAction).toBeUndefined();expect(row.actions.map(a=>a.action)).toEqual(['disconnect']);
+  expect(JSON.stringify(row)).not.toMatch(/secret|OAuth|Revoke access/i);
+});
 it('projects only intended account/status values and never exposes credential or arbitrary account properties',()=>{
   ports.connections.oura={connectedAt:'2026-06-01',lastSyncAt:1,accessToken:'SYNTHETIC_ACCESS_SECRET',refreshToken:'SYNTHETIC_REFRESH_SECRET',account:{email:'safe@example.test',unrelatedSecret:'SYNTHETIC_ACCOUNT_SECRET'}};
   ports.connected.oura={connectedSince:'2026-06-01'};

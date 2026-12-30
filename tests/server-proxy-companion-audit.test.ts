@@ -494,6 +494,8 @@ describe('P1: OS installers permissions, atomic replacement, escaping, and path 
 describe('P1/P2: dev-api-proxy, dev-url-fetch, dev-catalog, dev-agent-host, and dev-server', () => {
   it('classifyDevProxyOperation rejects combining an explicit operation with an empty url key', () => {
     expect(classifyDevProxyOperation({ wearable_runtime_config: true, url: '' }).ok).toBe(false);
+    expect(classifyDevProxyOperation({ garmin_credentials: null, url: '' }).ok).toBe(false);
+    expect(classifyDevProxyOperation({ garmin_mfa: null, garmin_cancel: null }).ok).toBe(false);
   });
 
   it('handleDevApiProxy preserves split multi-byte UTF-8 chunks, validates CAMS URL, and adds security headers', () => {

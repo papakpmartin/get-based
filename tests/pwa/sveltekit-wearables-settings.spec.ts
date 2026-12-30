@@ -30,6 +30,22 @@ test('Wearables settings mount on offline first use and retain profile visibilit
     await expect(panel.locator('[data-adapter="apple_health"]')).toHaveAttribute('open','');
     await expect(panel.locator('[data-adapter="google_health"]')).toContainText('Available when self-hosted');
     await expect(panel.locator('[data-adapter="google_health"] [data-wearable-settings-action="connect"]')).toHaveCount(0);
+    await expect(panel.locator('[data-adapter="garmin"] [data-wearable-settings-action="connect"]')).toHaveCount(0);
+    const url = page.url();
+    const prompted = await page.evaluate(async () => {
+      const path = '/js/wearables-settings-component.js';
+      const component: typeof import('../../js/wearables-settings-component.js') = await import(path);
+      const view = component.getWearablesSettingsView();
+      if (!view) return false;
+      void view.requestGarminPrompt({ kind: 'mfa', method: 'unknown', expiresAt: Date.now()+60000 }, new AbortController().signal);
+      return true;
+    });
+    if (prompted) {
+      await panel.getByLabel('Verification code').fill('001234');
+      await panel.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await expect(panel.locator('dialog')).toHaveCount(0);
+      expect(page.url()).toBe(url);
+    }
     const checkbox=panel.locator('#wearables-strip-hidden-toggle');await expect(checkbox).toBeChecked();
     await checkbox.focus();await page.keyboard.press('Space');await expect(checkbox).not.toBeChecked();
     const preferenceKey=await page.evaluate(()=>`wearables-strip-hidden-${localStorage.getItem('labcharts-active-profile')||'default'}`);

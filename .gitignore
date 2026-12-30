@@ -93,6 +93,7 @@ deploy/profile-share/data/
 /lib/error-utils.js
 /shared/agent-host-protocol.js
 /shared/agent-tool-contract.js
+/shared/garmin-contract.js
 /scripts/build-typescript.js
 /scripts/source-files.js
 /scripts/migration-progress.js
@@ -202,6 +203,8 @@ deploy/profile-share/data/
 /lib/proxy-response.js
 /lib/dev-url-fetch.js
 /lib/dev-api-proxy.js
+/lib/garmin-auth.js
+/lib/garmin-relay.js
 /lib/oauth-token-form.js
 /js/wearable-adapters.js
 /js/proxy-runtime.js
@@ -213,6 +216,7 @@ deploy/profile-share/data/
 /js/wearables-ultrahuman-auth.js
 /js/wearables-polar-auth.js
 /js/wearables-fitbit-auth.js
+/js/wearables-garmin-auth.js
 /js/wearables-google-health-auth.js
 /js/wearable-oauth-types.js
 /js/wearables-withings-errors.js
@@ -223,6 +227,9 @@ deploy/profile-share/data/
 /js/wearables-whoop.js
 /js/wearables-ultrahuman.js
 /js/wearables-fitbit.js
+/js/wearables-garmin.js
+/js/wearables-garmin-connect.js
+/js/wearables-connection-state.js
 /js/wearables-polar.js
 /js/wearable-daily-row.js
 /tests/helpers/browser-blank-page.js
@@ -1579,6 +1586,8 @@ deploy/profile-share/data/
 # Generated native-browser Svelte pilot
 /js/components/*.svelte.native.js
 /js/components/*.svelte.native.js.map
+/js/components/wearables/GarminPrompt.svelte.native.js
+/js/components/wearables/GarminPrompt.svelte.native.js.map
 /js/components/MobileDashboardWidgetStack.svelte.shared.js
 /js/components/MobileDashboardWidgetStack.svelte.shared.js.map
 /js/components/**/svelte-compat-*.js

@@ -394,7 +394,7 @@ assert('dev proxy operation classifier rejects ambiguous envelopes',
   assert('extracted dev proxy serves wearable runtime overrides',
     res.status === 200
       && res.headers!['Access-Control-Allow-Origin'] === LOOPBACK_ORIGIN
-      && res.text() === '{"overrides":{"oura":"self-hosted-client"},"configured":{"google_health":false,"ultrahuman":false,"whoop":false}}',
+      && res.text() === '{"overrides":{"oura":"self-hosted-client"},"configured":{"google_health":false,"ultrahuman":false,"whoop":false,"garmin":false}}',
     `${res.status} ${JSON.stringify(res.headers)} ${res.text()}`);
 }
 {
@@ -1096,6 +1096,7 @@ console.log('\n── collectWearableOverrides (issue #145) ──');
       WHOOP_CLIENT_ID: 'whoop-id',
       WHOOP_CLIENT_SECRET: 'whoop-secret',
     });
+  assert('Garmin requires a reviewed same-origin deployment', fullyConfigured.garmin === false);
   assert('Google Health capability requires explicit opt-in and both credentials',
     fullyConfigured.google_health === true
     && collectWearableConfigured({ GOOGLE_HEALTH_CLIENT_ID: 'google-id' }).google_health === false
@@ -1125,7 +1126,7 @@ console.log('\n── collectWearableOverrides (issue #145) ──');
   const env = {
     OURA_CLIENT_ID: 'a', WITHINGS_CLIENT_ID: 'b', ULTRAHUMAN_CLIENT_ID: 'c',
     POLAR_CLIENT_ID: 'd', WHOOP_CLIENT_ID: 'e', FITBIT_CLIENT_ID: 'f',
-    GOOGLE_HEALTH_CLIENT_ID: 'g',
+    GOOGLE_HEALTH_CLIENT_ID: 'g', GARMIN_CLIENT_ID: 'private',
   };
   const out = collectWearableOverrides(env);
   const ids = Object.keys(out).sort();

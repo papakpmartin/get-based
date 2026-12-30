@@ -1,4 +1,5 @@
 // Shared proxy safety policy for Vercel, the standalone Node relay, and local development.
+import { garminProfileUrl, garminSummaryUrl, isGarminDay, isGarminDisplayName, isGarminToken } from '../shared/garmin-contract.js';
 
 export interface ProxyCaller { url: string; headers: Pick<Headers, 'get'> }
 export type ProxyRelayRequest = ProxyCaller & Pick<Request, 'signal'>;
@@ -31,6 +32,8 @@ export const PROXY_ALLOWED_URL_PREFIXES = [
   'https://polarremote.com/',
   'https://health.googleapis.com/',
   'https://oauth2.googleapis.com/',
+  'https://connectapi.garmin.com/userprofile-service/',
+  'https://connectapi.garmin.com/usersummary-service/',
 ];
 
 export const PROXY_ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT']);
@@ -309,6 +312,35 @@ export function isAllowedProxyUrl(url: unknown): url is string {
   }
 }
 
+export function isGarminServiceUrl(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  try {
+    const host = new URL(value).hostname.replace(/\.+$/, '');
+    return host === 'connectapi.garmin.com' || host === 'sso.garmin.com';
+  } catch { return false; }
+}
+
+export function validateGarminDataRequest(payload: Record<string, unknown>): ProxyValidation<{
+  url: string; headers: Record<string, string>; day: string | null;
+}> {
+  const invalid = { ok: false, error: 'Invalid Garmin data request' } as const;
+  const { url, headers, method } = payload;
+  if (Object.keys(payload).length !== 3 || method !== 'GET' || !isAllowedProxyUrl(url)
+      || !headers || typeof headers !== 'object' || Array.isArray(headers)
+      || Object.keys(headers).length !== 2 || Object.values(headers).some(v => typeof v !== 'string')) return invalid;
+  const safe = sanitizeProxyHeaders(headers);
+  if (!safe.ok || safe.headers.Accept !== 'application/json' || !safe.headers.Authorization?.startsWith('Bearer ')
+      || !isGarminToken(safe.headers.Authorization.slice(7)) || !Object.hasOwn(headers, 'Accept')
+      || !Object.hasOwn(headers, 'Authorization')) return invalid;
+  if (url === garminProfileUrl()) return { ok: true, url, headers: safe.headers, day: null };
+  const parsed = new URL(url);
+  const day = parsed.searchParams.get('calendarDate');
+  const name = parsed.pathname.split('/').at(-1);
+  if (!isGarminDisplayName(name) || !isGarminDay(day) || day > new Date().toISOString().slice(0, 10)
+      || url !== garminSummaryUrl(name, day)) return invalid;
+  return { ok: true, url, headers: safe.headers, day };
+}
+
 export function normalizeProxyMethod(method: unknown) {
   const normalized = String(method || 'POST').trim().toUpperCase();
   return PROXY_ALLOWED_METHODS.has(normalized) ? normalized : null;
@@ -465,6 +497,7 @@ export function classifyHostedProxyRequest(
 ): ProxyValidation<{ operation: HostedProxyOperation }> {
   let url;
   try { url = new URL(rawUrl); } catch { return { ok: false, error: 'Hosted proxy URL is invalid' }; }
+  if (isGarminServiceUrl(rawUrl)) return { ok: false, error: 'Self-host only provider' };
   const headers = lowerCaseHeaders(rawHeaders);
 
   if (url.href === 'https://nras.attestation.nvidia.com/v3/attest/gpu'

@@ -116,7 +116,9 @@
   "dependencies": {
     "@vercel/blob": "2.9.0",
     "ehbp": "0.3.2",
+    "oauth-1.0a": "2.2.6",
     "tinfoil": "^1.2.1",
+    "tough-cookie": "6.1.0",
     "undici": "8.12.3"
   },
   "overrides": {

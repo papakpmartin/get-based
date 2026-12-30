@@ -11,6 +11,8 @@ import { _base64ToBytes as vaultBytesFromBase64 } from './base64.js';
 // which is preferable to copying a reusable health-data credential.
 
 import type { DeviceLocalEnvelope, WearableDeleteOptions } from './wearable-storage-types.js';
+import { isGarminProfileId, isGarminToken } from '../shared/garmin-contract.js';
+import type { GarminToken } from './wearables-garmin-auth.js';
 
 interface CredentialInput { accessToken?: unknown; refreshToken?: unknown; credentialGeneration?: unknown }
 
@@ -20,6 +22,7 @@ import {
   encryptWearableDeviceLocalValue,
   getMetaVersioned,
   setMetaVersioned,
+  updateMetaVersioned,
 } from './wearables-store.js';
 
 const RECORD_PREFIX = 'credential-vault-record:v1:';
@@ -29,7 +32,7 @@ const LOCAL_GENERATION_PREFIX = 'labcharts-wearable-credential-generation:';
 const APP_CREDENTIAL_PROFILE_ID = 'credential-vault';
 
 export const VAULTED_CREDENTIAL_ADAPTERS = new Set([
-  'oura', 'whoop', 'withings', 'ultrahuman', 'fitbit', 'google_health', 'polar',
+  'oura', 'whoop', 'withings', 'ultrahuman', 'fitbit', 'google_health', 'polar', 'garmin',
 ]);
 
 export function usesWearableCredentialVault(adapterId: string) {
@@ -94,6 +97,7 @@ function normalizedGeneration(value: unknown): number {
 }
 
 export function hasLocalWearableCredential(profileId: string, adapterId: string, generation: unknown, fallback = false) {
+  if (adapterId === 'garmin' && !normalizedGeneration(generation)) return false;
   try {
     const expected = normalizedGeneration(generation);
     const marker = localStorage.getItem(`${LOCAL_MARKER_PREFIX}${profileId}:${adapterId}`);
@@ -138,6 +142,7 @@ async function withVaultLock<T>(profileId: string, callback: () => T | PromiseLi
 }
 
 export async function saveWearableCredentials(profileId: string, adapterId: string, credentials: CredentialInput) {
+  if (adapterId === 'garmin') throw new Error('Use generation-bound Garmin credentials.');
   if (!profileId || !adapterId) throw new Error('Credential vault requires a profile and adapter.');
   if (!credentials?.accessToken && !credentials?.refreshToken) {
     throw new Error('Credential vault requires an access or refresh token.');
@@ -159,6 +164,7 @@ export async function saveWearableCredentials(profileId: string, adapterId: stri
 }
 
 export async function loadWearableCredentials(profileId: string, adapterId: string) {
+  if (adapterId === 'garmin') return null;
   if (!profileId || !adapterId) return null;
   const snapshot = await getMetaVersioned<DeviceLocalEnvelope>(profileId, recordKey(adapterId), generationKey(adapterId));
   const parsed = await decryptWearableDeviceLocalValue(profileId, snapshot.value);
@@ -168,6 +174,48 @@ export async function loadWearableCredentials(profileId: string, adapterId: stri
     refreshToken: typeof parsed.refreshToken === 'string' ? parsed.refreshToken : null,
     credentialGeneration: snapshot.version,
   };
+}
+
+export const garminBindingKey = 'garmin-binding:v1';
+export const garminPendingKey = 'garmin-pending:v1';
+export const garminCompletionKey = 'garmin-completion:v1';
+export const garminSyncKeys = [garminPendingKey, garminCompletionKey, 'last-sync:garmin'];
+
+export async function readGarminVault(profile: string) {
+  const key = generationKey('garmin');
+  const [record, binding] = await Promise.all([getMetaVersioned<DeviceLocalEnvelope>(profile, recordKey('garmin'), key),
+    getMetaVersioned<DeviceLocalEnvelope>(profile, garminBindingKey, key)]);
+  if (record.version !== binding.version) throw staleCredentialWriteError();
+  const [data, identity] = await Promise.all([decryptWearableDeviceLocalValue(profile, record.value),
+    decryptWearableDeviceLocalValue(profile, binding.value)]);
+  const accountId = isGarminProfileId(identity?.accountId) ? identity.accountId : null;
+  if ((binding.value || record.value) && !accountId) throw new Error('Garmin binding unavailable.');
+  const token = data && data.accountId === accountId && data.generation === record.version && isGarminToken(data.accessToken)
+    && typeof data.expiresAt === 'number' && Number.isSafeInteger(data.expiresAt) && data.expiresAt <= 8.64e15
+    ? { accessToken: data.accessToken, expiresAt: data.expiresAt } : null;
+  return { token, accountId, version: record.version };
+}
+
+export async function replaceGarminVault(profile: string, expected: number, accountId: number | null, token: GarminToken | null,
+  check: () => void, restore: Record<string, unknown> = {}) {
+  const writes = { ...restore };
+  if (accountId !== null) {
+    if (!isGarminProfileId(accountId)) throw new Error('Invalid Garmin binding.');
+    writes[garminBindingKey] = await encryptWearableDeviceLocalValue(profile, { accountId });
+    check();
+  }
+  if (token) {
+    if (!accountId || !isGarminToken(token.accessToken) || !Number.isSafeInteger(token.expiresAt)
+        || token.expiresAt <= Date.now() || token.expiresAt > 8.64e15) throw new Error('Invalid Garmin credentials.');
+    writes[recordKey('garmin')] = await encryptWearableDeviceLocalValue(profile, {
+      accountId, generation: expected + 1, accessToken: token.accessToken, expiresAt: token.expiresAt,
+    });
+  }
+  check();
+  const result = await updateMetaVersioned(profile, generationKey('garmin'), expected, writes,
+    [recordKey('garmin'), garminBindingKey, ...garminSyncKeys], true);
+  if (!result.saved) throw staleCredentialWriteError();
+  return result.version;
 }
 
 export async function deleteWearableCredentials(profileId: string, adapterId: string, options: WearableDeleteOptions = {}): Promise<number | void> {

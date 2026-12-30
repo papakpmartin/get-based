@@ -1,7 +1,8 @@
 import { createOAuthTokenForm } from './oauth-token-form.js';
 import type { OAuthGrant, OAuthTokenFields, OAuthTokenFormSpec } from './oauth-token-form.js';
 import type { IncomingMessage, ServerResponse, ClientRequest } from 'node:http';
-import type { ProxyValidation } from './proxy-policy.js';
+import type { ProxyCaller, ProxyValidation } from './proxy-policy.js';
+import { GARMIN_ACTIONS, garminDeployment, garminDevCaller, handleDevGarminRelay } from './garmin-relay.js';
 
 import http from 'node:http';
 import https from 'node:https';
@@ -10,6 +11,7 @@ import {
   PROXY_MAX_REQUEST_BYTES,
   PROXY_MAX_RESPONSE_BYTES,
   isAllowedProxyUrl,
+  isGarminServiceUrl,
   normalizeCamsRelayPayload,
   normalizeProxyMethod,
   sanitizeProxyHeaders,
@@ -68,7 +70,7 @@ export function collectWearableOverrides(env: unknown) {
   return out;
 }
 
-export function collectWearableConfigured(env: Record<string, unknown> | null | undefined) {
+export function collectWearableConfigured(env: Record<string, unknown> | null | undefined, caller?: ProxyCaller) {
   const hasEnv = (key: string) => typeof env?.[key] === 'string' && (env[key] as string).trim();
   return {
     google_health: env?.GOOGLE_HEALTH_ENABLED === 'true'
@@ -77,10 +79,12 @@ export function collectWearableConfigured(env: Record<string, unknown> | null | 
       && Boolean(hasEnv('ULTRAHUMAN_CLIENT_ID') && hasEnv('ULTRAHUMAN_CLIENT_SECRET')),
     whoop: env?.WHOOP_ENABLED === 'true'
       && Boolean(hasEnv('WHOOP_CLIENT_ID') && hasEnv('WHOOP_CLIENT_SECRET')),
+    garmin: Boolean(caller && env && garminDeployment(caller, env)),
   };
 }
 
 const DEV_PROXY_OPERATION_FIELDS = new Map([
+  ...GARMIN_ACTIONS.map(key => [key, 'garmin'] as const),
   ['wearable_runtime_config', 'wearable-runtime-config'],
   ['oura_token_exchange', 'oura-exchange'],
   ['oura_token_refresh', 'oura-refresh'],
@@ -102,13 +106,15 @@ export function classifyDevProxyOperation(payload: unknown): ProxyValidation<{ o
   }
   const requested: string[] = [];
   for (const [field, operation] of DEV_PROXY_OPERATION_FIELDS) {
-    if (field === 'wearable_runtime_config' ? (payload as Record<string, unknown>)[field] === true : Boolean((payload as Record<string, unknown>)[field])) {
+    const value = (payload as Record<string, unknown>)[field];
+    if (operation === 'garmin' ? Object.hasOwn(payload, field) : field === 'wearable_runtime_config' ? value === true : Boolean(value)) {
       requested.push(operation);
     }
   }
   if ((payload as Record<string, unknown>).meteo === 'cams') requested.push('cams');
   if ((payload as Record<string, unknown>).meteo === 'postal_geocode') requested.push('postal-geocode');
-  if (requested.length > 1 || (requested.length === 1 && Object.prototype.hasOwnProperty.call(payload, 'url'))) {
+  if (Object.hasOwn(payload, 'garmin_token_refresh') || (requested.includes('garmin') && Object.keys(payload).length !== 1)
+      || requested.length > 1 || (requested.length === 1 && Object.prototype.hasOwnProperty.call(payload, 'url'))) {
     return { ok: false, error: 'Proxy request must select exactly one operation' };
   }
   return { ok: true, operation: requested[0] || 'generic' };
@@ -362,6 +368,24 @@ function relayDevOAuthToken(
   proxyOAuthToken(req, res, corsHeaders, spec.endpoint, result.form, spec.errorPrefix, {});
 }
 
+async function relayDevGarmin(req: IncomingMessage, res: ServerResponse, payload: Record<string, unknown>,
+  bytes: number, env: Record<string, unknown>, corsHeaders: DevCorsHeaders) {
+  const controller = new AbortController();
+  const cleanup = bindClientDisconnect(req, res, () => controller.abort());
+  try {
+    const caller = { ...garminDevCaller(req), signal: controller.signal };
+    const response = await handleDevGarminRelay(payload, caller, env, bytes, classifyDevProxyOperation);
+    const body = response.body ? await response.text() : undefined;
+    if (!controller.signal.aborted) {
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      res.end(body);
+    }
+  } catch {
+    if (!controller.signal.aborted) writeJson(req, res, () => ({ ...corsHeaders(req), 'Retry-After': '60',
+      'Cache-Control': 'no-store' }), 503, { code: 'deployment-unavailable' });
+  } finally { cleanup(); }
+}
+
 export function handleDevApiProxy(req: IncomingMessage, res: ServerResponse, options: DevProxyOptions) {
   const corsHeaders = options.corsHeaders;
   const env = options.env ?? process.env;
@@ -406,8 +430,13 @@ export function handleDevApiProxy(req: IncomingMessage, res: ServerResponse, opt
     let payload: Record<string, unknown>;
     try {
       payload = JSON.parse(body);
-    } catch (error) {
-      writeJson(req, res, corsHeaders, 400, { error: `Invalid JSON: ${errorMessage(error)}` });
+    } catch {
+      writeJson(req, res, corsHeaders, 400, { error: 'Invalid JSON body' });
+      return;
+    }
+    if (payload && (GARMIN_ACTIONS.some(key => Object.hasOwn(payload, key))
+        || Object.hasOwn(payload, 'garmin_token_refresh') || isGarminServiceUrl(payload.url))) {
+      void relayDevGarmin(req, res, payload, bytes, env, corsHeaders);
       return;
     }
     try {
@@ -419,9 +448,9 @@ export function handleDevApiProxy(req: IncomingMessage, res: ServerResponse, opt
       const operation = classified.operation;
 
       if (operation === 'wearable-runtime-config') {
-        writeJson(req, res, corsHeaders, 200, {
+        writeJson(req, res, () => ({ ...corsHeaders(req), 'Cache-Control': 'no-store' }), 200, {
           overrides: collectWearableOverrides(env),
-          configured: collectWearableConfigured(env),
+          configured: collectWearableConfigured(env, req.headers.origin ? garminDevCaller(req) : undefined),
         });
         return;
       }
@@ -704,7 +733,7 @@ export function handleDevApiProxy(req: IncomingMessage, res: ServerResponse, opt
                 writeJson(req, res, corsHeaders, 403, { error: 'Proxy redirect target not allowed' });
                 return;
               }
-              if (!isAllowedProxyUrl(nextUrl)) {
+              if (!isAllowedProxyUrl(nextUrl) || isGarminServiceUrl(nextUrl)) {
                 writeJson(req, res, corsHeaders, 403, { error: 'Proxy redirect target not allowed' });
                 return;
               }

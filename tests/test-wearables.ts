@@ -1217,6 +1217,8 @@ assert('OAUTH_DISPATCH exported', typeof connect.OAUTH_DISPATCH === 'object' && 
 
 const oauthAdapterIds = reg.ADAPTERS.filter(a => a.authType === 'oauth2').map(a => a.id);
 const dispatchIds = Object.keys(connect.OAUTH_DISPATCH);
+assert('Garmin has no OAuth dispatch or published metrics', reg.adapterById('garmin')?.authType === 'credentials'
+  && !dispatchIds.includes('garmin') && reg.adapterMetricIds('garmin').length === 0);
 
 // 1. Every oauth2 adapter has a dispatch entry
 for (const id of oauthAdapterIds) {
@@ -1678,8 +1680,8 @@ assert('Encryption envelope leaves source + date plaintext',
   /\{\s*source,\s*date,\s*_payload:\s*env\s*\}/.test(storeSrcV29));
 assert('Read-side returns null on decrypt failure (no nested-envelope re-write hazard)',
   /if\s*\(!decrypted\)\s+return null/.test(storeSrcV29));
-assert('WHOOP and Google Health rows use an always-on device-local encryption envelope',
-  /ALWAYS_DEVICE_ENCRYPTED_SOURCES\s*=\s*new Set\(\['google_health',\s*'whoop'\]\)/.test(storeSrcV29)
+assert('WHOOP, Google Health and Garmin rows use an always-on device-local encryption envelope',
+  /ALWAYS_DEVICE_ENCRYPTED_SOURCES\s*=\s*new Set\(\['google_health',\s*'whoop',\s*'garmin'\]\)/.test(storeSrcV29)
   && /_devicePayload:\s*await encryptWearableDeviceLocalValue/.test(storeSrcV29)
   && /decryptWearableDeviceLocalValue\(profileId,\s*unwrapped\._devicePayload\)/.test(storeSrcV29));
 assert('WHOOP and Google Health raw rows are excluded from profile backups with their device key',
@@ -1687,6 +1689,8 @@ assert('WHOOP and Google Health raw rows are excluded from profile backups with 
   && !/const KNOWN_SOURCES = \[[^\]]*google_health/.test(backupSrc31)
   && !/const KNOWN_SOURCES = \[[^\]]*whoop/.test(backupSrc31));
 const credentialVaultSrc = await fetch('/js/wearables-credential-vault.js').then(r => r.text());
+assert('Garmin uses the local vault and stays out of backups', (await import('../js/wearables-credential-vault.js')).usesWearableCredentialVault('garmin')
+  && !/const KNOWN_SOURCES = \[[^\]]*garmin/.test(backupSrc31));
 assert('Every OAuth wearable stores tokens in the device-local credential vault',
   /VAULTED_CREDENTIAL_ADAPTERS\s*=\s*new Set\(\[[\s\S]*?'oura'[\s\S]*?'whoop'[\s\S]*?'withings'[\s\S]*?'ultrahuman'[\s\S]*?'fitbit'[\s\S]*?'google_health'[\s\S]*?'polar'/.test(credentialVaultSrc));
 const wearableSettingsPanelSrc = [await fetch('/js/wearables-settings-panel.js').then(r => r.text()), await fetch('/js/components/WearablesSettings.svelte').then(r => r.text())].join('\n');
@@ -2395,6 +2399,8 @@ try {
 
   localStorage.setItem(escapeKey, 'true');
   const visibleEscape = adaptersMod.visibleAdapters([], hostedLocation);
+  assert('Garmin stays gated despite beta escape', !visibleEscape.some(a => a.id === 'garmin')
+    && !adaptersMod.visibleAdapters([], localLocation).some(a => a.id === 'garmin'));
   assert('Maintainer escape hatch un-hides hidden adapters',
     visibleEscape.some(a => a.id === 'whoop') &&
     visibleEscape.some(a => a.id === 'ultrahuman'));
@@ -2410,6 +2416,7 @@ localStorage.setItem(escapeKey, 'true');
 const { buildWearablesSettingsSnapshot } = await import('../js/wearables-settings-view.js');
 const settingsSnapshot = buildWearablesSettingsSnapshot(state.currentProfile || 'default', false);
 const settingsRows = settingsSnapshot.groups.flatMap(group => group.rows);
+assert('Settings hides unconfigured Garmin even with the beta escape', !settingsRows.some(row => row.id === 'garmin'));
 assert('Settings renderer retains its required mount host', wearableSettings.renderWearablesSettingsSection().includes('data-wearables-view-host'));
 assert('Settings render shows disabled WHOOP setup row on localhost',
   settingsRows.some(row => row.id === 'whoop' && !row.primaryAction && row.detail === 'setup'));

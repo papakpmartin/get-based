@@ -36,6 +36,7 @@ const SELF_HOST_ADAPTER_ORDER: Readonly<Record<string, number>> = Object.freeze(
   google_health: 0,
   whoop: 1,
   ultrahuman: 2,
+  garmin: 3,
 });
 
 export function groupWearableAdapters<T extends GroupingAdapter>(adapters: readonly T[], connected: object, needsAttention: (adapter: T) => unknown) {

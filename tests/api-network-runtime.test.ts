@@ -799,7 +799,7 @@ describe('AI proxy runtime behavior', () => {
     expect(hostedRuntime.status).toBe(200);
     expect(await responseJson(hostedRuntime)).toEqual({
       overrides: {},
-      configured: { google_health: false, ultrahuman: false, whoop: false },
+      configured: { google_health: false, ultrahuman: false, whoop: false, garmin: false },
     });
 
     const badJson = await proxyHandler(makeProxyRequest(undefined, { rawBody: '{' }));
@@ -823,7 +823,7 @@ describe('AI proxy runtime behavior', () => {
         fitbit: 'fitbit-selfhost',
         google_health: 'google-health-selfhost',
       },
-      configured: { google_health: false, ultrahuman: false, whoop: false },
+      configured: { google_health: false, ultrahuman: false, whoop: false, garmin: false },
     });
 
     process.env.GOOGLE_HEALTH_CLIENT_SECRET = 'google-health-secret';
@@ -839,7 +839,7 @@ describe('AI proxy runtime behavior', () => {
         fitbit: 'fitbit-selfhost',
         google_health: 'google-health-selfhost',
       },
-      configured: { google_health: true, ultrahuman: false, whoop: false },
+      configured: { google_health: true, ultrahuman: false, whoop: false, garmin: false },
     });
   });
 
@@ -872,7 +872,7 @@ describe('AI proxy runtime behavior', () => {
     expect(response.status).toBe(200);
     expect(await responseJson(response)).toEqual({
       overrides: {},
-      configured: { google_health: false, ultrahuman: false, whoop: false },
+      configured: { google_health: false, ultrahuman: false, whoop: false, garmin: false },
     });
   });
 

@@ -33,6 +33,7 @@ backups independently of the browser.
   and derived local values are also split into device-encrypted storage. Each
   browser connects separately; only the compact derived summary participates in
   optional encrypted sync or enabled AI/agent context.
+- **Garmin Connect:** [self-host only and disabled](#garmin-connect-self-host-only-disabled).
 - **Sun/UV:** official CAMS requests are rounded to a 0.1° grid in both browser
   and compatibility relay, then sent by authenticated POST to the operated
   local-grid lookup. That route does not forward/cache individual coordinates
@@ -82,6 +83,41 @@ backups independently of the browser.
 For a strictly local setup, disable analytics, leave network features off and
 use same-device inference if needed. An external Knowledge Base or local/LAN
 server is still a separate recipient of whatever is sent to it.
+
+### Garmin Connect (self-host only, disabled)
+
+`GARMIN_CONTRACT_VERSION` in `shared/garmin-contract.ts` must stay `disabled`
+until Garmin authorizes the SSO and data contract, sanitized device fixtures
+confirm daily steps (including dates, measured zero and missing days), and a
+human accepts the deployment and sign-in flows. No metrics are published.
+Environment variables alone cannot enable Garmin.
+
+- **Deployment:** after building, run `node server/compat-proxy-server.js` as
+  one persistent process behind your HTTPS reverse proxy at same-origin
+  `/api/proxy`. Preserve `Origin` and the public host. Set
+  `COMPAT_PROXY_TRUST_PROXY=1` only when the relay is reachable solely through
+  that proxy and it replaces forwarded host, protocol and client IP headers.
+  Static-only installs stay disabled. There is no operated relay fallback,
+  serverless or multi-instance support.
+- **Relay environment:** an approved deployment requires `GARMIN_ENABLED=true`,
+  `GARMIN_SINGLE_PROCESS=true`, `GARMIN_CLIENT_ID`, `GARMIN_CONSUMER_KEY`,
+  `GARMIN_CONSUMER_SECRET`, `GARMIN_AUDIENCE` and `GARMIN_SERVICE_URL` matching
+  the reviewed HTTPS service URL. Use only authorized credentials, never public
+  build variables. To rotate, disable, replace secrets, restart and reconnect.
+- **Trust:** the browser and your deployment can read the email, password and
+  MFA code sent to Garmin for SSO, plus tokens and profile/daily responses.
+  Disable payload logging throughout. getbased does not save the password or
+  code. Challenge cookies live in relay memory for at most ten minutes; restart
+  clears them. Token expiry requires signing in again.
+- **Storage:** the browser encrypts the access token, expiry, account binding
+  and daily history with a device key. Raw rows stay out of backups. Derived
+  summaries follow optional sync and AI context settings. Disconnect is local,
+  not Garmin revocation. Keeping history retains the account binding; delete
+  the data before switching accounts.
+- **Limits:** the browser serializes Garmin requests across tabs per origin,
+  starting at most one per second. A 90-day pass needs 91 reads including the
+  profile. Relay limits are shared (default 300 requests per 60 seconds).
+  HTTP 429 stops the run; wait for `Retry-After` or 60 seconds if absent.
 
 ### Test a report source without Paperless
 

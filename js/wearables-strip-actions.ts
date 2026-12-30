@@ -13,6 +13,7 @@ import {openBodyMeasurement} from './body-measurement-loader.js';
 import {
   ADAPTERS,
   adapterById,
+  isWearableAdapterAvailable,
   canonicalMetric,
   metricsForSources,
   isoDay,
@@ -228,6 +229,8 @@ export async function chooseWearableSource(metricId: string, event: unknown) {
 }
 
 export async function syncWearableNow(triggerEl?: unknown) {
+  const profile = getActiveProfileId(), data = state.importedData;
+  const current = () => profile === getActiveProfileId() && data === state.importedData;
   const sources = Object.keys(listConnectedSources());
   if (sources.length === 0) {
     showNotification?.('Connect a wearable in Settings → Wearables first', 'info');
@@ -243,11 +246,24 @@ export async function syncWearableNow(triggerEl?: unknown) {
     // force:true → bypass L2 gate so the strip never appears stuck on a
     // stale snapshot when a user explicitly clicks "sync now."
     let totalRows = 0;
+    let incomplete = false;
     for (const sid of sources) {
-      const res = await syncNow(sid, { force: true });
-      totalRows += res?.rows ?? 0;
+      if (!current()) return;
+      if (sid === 'garmin' && (!isWearableAdapterAvailable(sid) || data.wearableConnections?.garmin?.needsReauth)) {
+        incomplete = true;
+        continue;
+      }
+      try {
+        const res = await syncNow(sid, { force: true });
+        totalRows += res?.rows ?? 0;
+      } catch (error) {
+        if (sid !== 'garmin') throw error;
+        incomplete = true;
+      }
     }
+    if (!current()) return;
     navigateWearables('dashboard');
+    if (incomplete) { showNotification?.('Wearable sync incomplete — Garmin Connect paused or unavailable.', 'info', 4000); return; }
     showNotification?.(
       totalRows > 0 ? `Wearables synced — ${totalRows} new row${totalRows === 1 ? '' : 's'}` : 'Wearables synced — already up to date',
       'success', 2000

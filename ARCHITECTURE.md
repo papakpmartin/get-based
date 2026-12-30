@@ -1576,6 +1576,14 @@ non-exportable device keys and omitted from portable raw-data backups. WHOOP-
 specific profile metadata and derived values use the same device-only boundary
 independently of optional profile passphrase protection.
 
+Garmin Connect is a self-host-only credentials adapter. The browser and relay
+both require the reviewed `shared/garmin-contract.ts` version, currently
+`disabled`. `api/proxy.ts` delegates SSO and fixed data reads to
+`lib/garmin-relay.ts`; `lib/garmin-auth.ts` owns operator configuration and
+in-memory MFA state. This requires a single persistent, user-run Node relay at
+same-origin `/api/proxy`. Static installs and operated relays cannot provide it.
+See [deployment, trust and release requirements](engineering/optional-integrations.md#garmin-connect-self-host-only-disabled).
+
 The hosted CAMS operation is the only plaintext location route. The browser
 rounds to 0.1° and the compatibility relay repeats that rounding before an
 authenticated POST to the fixed `/v1/uv` service. That service performs an
@@ -1973,6 +1981,12 @@ suppression, progress, durable freshness and failure reporting; credentials stay
 in private native storage.
 
 Optional wearable metric families retain their established independent fallbacks, while `wearable-fetch-scope.ts` prevents an entirely failed HTTP batch from becoming a successful empty result or advancing sync freshness. Authentication failures remain actionable. Oura's chunked heart-rate fetch uses the same rule. Polar acknowledges a source transaction only after every listed item was read with a usable date; a failed item leaves the transaction available for retry while preserving already fetched rows.
+
+Garmin reads are paced per origin and resume at the first unfinished chunk.
+`wearables-garmin-connect.ts` checks the profile and credential generation before
+committing history and advances freshness only after full coverage. Tokens,
+account binding and daily rows are device-encrypted. Expiry requires reauth;
+disconnect works locally even when the relay is unavailable.
 
 `conversation-search.ts` implements the read-only `getbased_search_conversations` tool for an accepted interactive question. It uses the native thread-index owner and a fresh encrypted/plain storage read, normalized through the same pure message boundary as native history loading. Results include only bounded historical user/assistant excerpts: current-thread, hidden, automatic, joined, system/tool and attachment content are excluded. Recent-first thread pages have explicit thread/message/character/result limits and report truncation or skipped sources. Asynchronous reads revalidate the originating profile/root/thread/history/index and accepted-turn lifetime before returning any excerpts. They do not migrate, cache plaintext, save history or administer conversations.
 

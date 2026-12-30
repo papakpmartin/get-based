@@ -20,7 +20,7 @@ export function applyWearableDisconnectToProfile(importedData: WearableProfileMu
   delete importedData.wearableConnections[adapterId];
   if (!deleteData) return true;
 
-  if (adapterId === 'google_health' || adapterId === 'whoop') {
+  if (adapterId === 'google_health' || adapterId === 'whoop' || adapterId === 'garmin') {
     deleteImportedArrayItems(
       importedData, 'changeHistory',
       event => event?.type === 'wearable' && event?.source === adapterId,
@@ -53,7 +53,17 @@ export async function clearPendingWearableDisconnect(profileId: string, adapterI
 
 export async function recoverPendingWearableDisconnect(profileId: string, importedData: WearableProfileMutation | null | undefined) {
   if (!profileId || !importedData || typeof importedData !== 'object') return false;
-  const adapterId = 'google_health';
+  let recovered = false;
+  for (const id of ['google_health', 'garmin']) {
+    const run = () => recoverWearableJournal(profileId, importedData, id);
+    const done = await (id === 'garmin' && typeof globalThis.navigator?.locks?.request === 'function'
+      ? navigator.locks.request(`getbased:garmin:lifecycle:${profileId}`, run) : run()).catch(() => false);
+    if (done) recovered = true;
+  }
+  return recovered;
+}
+
+export async function recoverWearableJournal(profileId: string, importedData: WearableProfileMutation, adapterId: string) {
   const pending = (await getMeta(profileId, pendingWearableDisconnectMetaKey(adapterId)).catch(() => null) as { adapterId?: unknown; deleteData?: unknown } | null);
   if (!pending || pending.adapterId !== adapterId) return false;
   applyWearableDisconnectToProfile(importedData, adapterId, {
@@ -61,6 +71,5 @@ export async function recoverPendingWearableDisconnect(profileId: string, import
   });
   const persisted = await saveImportedDataForProfile(profileId, importedData);
   if (persisted === false) return false;
-  await clearPendingWearableDisconnect(profileId, adapterId);
-  return true;
+  return clearPendingWearableDisconnect(profileId, adapterId);
 }

@@ -118,6 +118,12 @@ const reg = await import('../js/wearable-adapters.js');
 
   const hostedLocation = { hostname: 'app.getbased.health' };
   const localLocation = { hostname: 'localhost' };
+  reg.applyOAuthOverrides({ garmin: 'ignored' });
+  reg.applyGarminConfigured(true);
+  assert('Garmin requires a reviewed contract and has no OAuth client', !reg.isOAuthAdapterConfigured('garmin')
+    && reg.getOAuthClientId('garmin') === null && !reg.isWearableAdapterAvailable('garmin', localLocation)
+    && !reg.isWearableAdapterAvailable('garmin', hostedLocation));
+  assert('Paused Garmin stays manageable', reg.visibleAdapters(['garmin'], hostedLocation).some(a => a.id === 'garmin'));
   assert('developer-host helper recognizes localhost and loopback',
     reg.isWearableDeveloperHost(localLocation)
       && reg.isWearableDeveloperHost({ hostname: '127.0.0.1' })

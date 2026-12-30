@@ -9,9 +9,9 @@ The human-maintained architecture contract is in [`ARCHITECTURE.md`](ARCHITECTUR
 
 | Metric | Current |
 | --- | ---: |
-| Modules | 2138 |
-| Internal import edges | 7370 |
-| Dynamic internal edges | 234 |
+| Modules | 2146 |
+| Internal import edges | 7415 |
+| Dynamic internal edges | 237 |
 | Modules participating in cycles | 0 |
 | Cyclic components | 0 |
 | Largest cyclic component | 0 |
@@ -65,20 +65,20 @@ High fan-in modules have many dependants; high fan-out modules coordinate many d
 
 | High fan-in | Dependants | High fan-out | Imports |
 | --- | ---: | --- | ---: |
-| [`js/state.ts`](js/state.ts) | 348 | [`js/app-shell-hooks.ts`](js/app-shell-hooks.ts) | 81 |
-| [`js/utils.ts`](js/utils.ts) | 276 | [`js/agent-data-bindings.ts`](js/agent-data-bindings.ts) | 46 |
-| [`js/caught-error.ts`](js/caught-error.ts) | 99 | [`js/chat-send.ts`](js/chat-send.ts) | 43 |
-| [`js/data.ts`](js/data.ts) | 98 | [`js/agent-tool-bindings.ts`](js/agent-tool-bindings.ts) | 37 |
+| [`js/state.ts`](js/state.ts) | 350 | [`js/app-shell-hooks.ts`](js/app-shell-hooks.ts) | 81 |
+| [`js/utils.ts`](js/utils.ts) | 277 | [`js/agent-data-bindings.ts`](js/agent-data-bindings.ts) | 46 |
+| [`js/caught-error.ts`](js/caught-error.ts) | 100 | [`js/chat-send.ts`](js/chat-send.ts) | 43 |
+| [`js/data.ts`](js/data.ts) | 100 | [`js/agent-tool-bindings.ts`](js/agent-tool-bindings.ts) | 37 |
 | [`js/modal-lifecycle.ts`](js/modal-lifecycle.ts) | 86 | [`js/app-light-sun-modules.ts`](js/app-light-sun-modules.ts) | 36 |
-| [`js/profile.ts`](js/profile.ts) | 74 | [`js/settings.ts`](js/settings.ts) | 36 |
+| [`js/profile.ts`](js/profile.ts) | 76 | [`js/settings.ts`](js/settings.ts) | 36 |
 | [`js/runtime-callbacks.ts`](js/runtime-callbacks.ts) | 66 | [`js/provider-panels.ts`](js/provider-panels.ts) | 34 |
 | [`shared/agent-data-contract.ts`](shared/agent-data-contract.ts) | 64 | [`js/export.ts`](js/export.ts) | 31 |
 | [`js/profile-data-writes.ts`](js/profile-data-writes.ts) | 63 | [`js/pdf-import.ts`](js/pdf-import.ts) | 31 |
 | [`js/api.ts`](js/api.ts) | 58 | [`js/sync-configure.ts`](js/sync-configure.ts) | 31 |
 | [`js/lab-context-settings.ts`](js/lab-context-settings.ts) | 56 | [`js/provider-wallet-panels.ts`](js/provider-wallet-panels.ts) | 30 |
 | [`js/crypto.ts`](js/crypto.ts) | 51 | [`js/agent-data-apply.ts`](js/agent-data-apply.ts) | 29 |
-| [`js/data-merge.ts`](js/data-merge.ts) | 46 | [`js/export-import.ts`](js/export-import.ts) | 28 |
-| [`js/schema.ts`](js/schema.ts) | 45 | [`js/wearables-connect.ts`](js/wearables-connect.ts) | 28 |
+| [`js/data-merge.ts`](js/data-merge.ts) | 46 | [`js/wearables-connect.ts`](js/wearables-connect.ts) | 29 |
+| [`js/schema.ts`](js/schema.ts) | 45 | [`js/export-import.ts`](js/export-import.ts) | 28 |
 | [`js/ai-feature-routing.ts`](js/ai-feature-routing.ts) | 40 | [`js/chat-empty-state.ts`](js/chat-empty-state.ts) | 27 |
 
 ## Existing cyclic components
@@ -2342,6 +2342,12 @@ Native browser modules shipped with the static application.
 <details><summary><code>FooterCommitLink.svelte</code> family — 1 module</summary>
 
 - [`js/components/FooterCommitLink.svelte`](js/components/FooterCommitLink.svelte) → no in-scope imports
+
+</details>
+
+<details><summary><code>GarminPrompt.svelte</code> family — 1 module</summary>
+
+- [`js/components/wearables/GarminPrompt.svelte`](js/components/wearables/GarminPrompt.svelte) → [`js/wearables-settings-classes.ts`](js/wearables-settings-classes.ts)
 
 </details>
 
@@ -5484,7 +5490,7 @@ Native browser modules shipped with the static application.
 
 <details><summary><code>wearable</code> family — 15 modules</summary>
 
-- [`js/wearable-adapters.ts`](js/wearable-adapters.ts) → [`js/url-safety.ts`](js/url-safety.ts)
+- [`js/wearable-adapters.ts`](js/wearable-adapters.ts) → [`js/proxy-runtime.ts`](js/proxy-runtime.ts), [`js/url-safety.ts`](js/url-safety.ts), [`shared/garmin-contract.ts`](shared/garmin-contract.ts)
 - [`js/wearable-daily-row.ts`](js/wearable-daily-row.ts) → no in-scope imports
 - [`js/wearable-data-types.ts`](js/wearable-data-types.ts) → no in-scope imports
 - [`js/wearable-detail-presentation.ts`](js/wearable-detail-presentation.ts) → [`js/components/WearableDetailChrome.svelte`](js/components/WearableDetailChrome.svelte)
@@ -5556,7 +5562,7 @@ Native browser modules shipped with the static application.
 
 </details>
 
-<details><summary><code>wearables</code> family — 50 modules</summary>
+<details><summary><code>wearables</code> family — 54 modules</summary>
 
 - [`js/wearables-apple-health-parser.ts`](js/wearables-apple-health-parser.ts) → [`js/wearable-adapters.ts`](js/wearable-adapters.ts)
 - [`js/wearables-apple-health-runtime.ts`](js/wearables-apple-health-runtime.ts) → [`js/runtime-callbacks.ts`](js/runtime-callbacks.ts)
@@ -5565,9 +5571,10 @@ Native browser modules shipped with the static application.
 - [`js/wearables-bp-detail-chart.ts`](js/wearables-bp-detail-chart.ts) → [`js/charts-runtime.ts`](js/charts-runtime.ts), [`js/charts.ts`](js/charts.ts), [`js/state.ts`](js/state.ts), [`js/theme.ts`](js/theme.ts), [`js/wearable-adapters.ts`](js/wearable-adapters.ts), [`js/wearables-formatters.ts`](js/wearables-formatters.ts)
 - [`js/wearables-connect-loader.ts`](js/wearables-connect-loader.ts) → [`js/retrying-module-loader.ts`](js/retrying-module-loader.ts), [`js/wearables-connect.ts`](js/wearables-connect.ts) *(dynamic)*
 - [`js/wearables-connect-runtime.ts`](js/wearables-connect-runtime.ts) → [`js/runtime-callbacks.ts`](js/runtime-callbacks.ts)
-- [`js/wearables-connect.ts`](js/wearables-connect.ts) → [`js/caught-error.ts`](js/caught-error.ts), [`js/data.ts`](js/data.ts), [`js/profile.ts`](js/profile.ts), [`js/proxy-runtime.ts`](js/proxy-runtime.ts), [`js/state.ts`](js/state.ts), [`js/url-safety.ts`](js/url-safety.ts), [`js/utils.ts`](js/utils.ts), [`js/wearable-adapters.ts`](js/wearable-adapters.ts), [`js/wearables-connect-runtime.ts`](js/wearables-connect-runtime.ts), [`js/wearables-connection-summaries.ts`](js/wearables-connection-summaries.ts), [`js/wearables-credential-vault.ts`](js/wearables-credential-vault.ts), [`js/wearables-disconnect-recovery.ts`](js/wearables-disconnect-recovery.ts), [`js/wearables-fitbit-auth.ts`](js/wearables-fitbit-auth.ts), [`js/wearables-fitbit.ts`](js/wearables-fitbit.ts), [`js/wearables-google-health-auth.ts`](js/wearables-google-health-auth.ts), [`js/wearables-google-health.ts`](js/wearables-google-health.ts), [`js/wearables-oura-auth.ts`](js/wearables-oura-auth.ts), [`js/wearables-oura.ts`](js/wearables-oura.ts), [`js/wearables-polar-auth.ts`](js/wearables-polar-auth.ts), [`js/wearables-polar.ts`](js/wearables-polar.ts), [`js/wearables-store.ts`](js/wearables-store.ts), [`js/wearables-summary.ts`](js/wearables-summary.ts), [`js/wearables-ultrahuman-auth.ts`](js/wearables-ultrahuman-auth.ts), [`js/wearables-ultrahuman.ts`](js/wearables-ultrahuman.ts), [`js/wearables-whoop-auth.ts`](js/wearables-whoop-auth.ts), [`js/wearables-whoop.ts`](js/wearables-whoop.ts), [`js/wearables-withings-auth.ts`](js/wearables-withings-auth.ts), [`js/wearables-withings.ts`](js/wearables-withings.ts)
+- [`js/wearables-connect.ts`](js/wearables-connect.ts) → [`js/caught-error.ts`](js/caught-error.ts), [`js/data.ts`](js/data.ts), [`js/profile.ts`](js/profile.ts), [`js/proxy-runtime.ts`](js/proxy-runtime.ts), [`js/state.ts`](js/state.ts), [`js/url-safety.ts`](js/url-safety.ts), [`js/utils.ts`](js/utils.ts), [`js/wearable-adapters.ts`](js/wearable-adapters.ts), [`js/wearables-connect-runtime.ts`](js/wearables-connect-runtime.ts), [`js/wearables-connection-state.ts`](js/wearables-connection-state.ts), [`js/wearables-credential-vault.ts`](js/wearables-credential-vault.ts), [`js/wearables-disconnect-recovery.ts`](js/wearables-disconnect-recovery.ts), [`js/wearables-fitbit-auth.ts`](js/wearables-fitbit-auth.ts), [`js/wearables-fitbit.ts`](js/wearables-fitbit.ts), [`js/wearables-garmin-connect.ts`](js/wearables-garmin-connect.ts), [`js/wearables-google-health-auth.ts`](js/wearables-google-health-auth.ts), [`js/wearables-google-health.ts`](js/wearables-google-health.ts), [`js/wearables-oura-auth.ts`](js/wearables-oura-auth.ts), [`js/wearables-oura.ts`](js/wearables-oura.ts), [`js/wearables-polar-auth.ts`](js/wearables-polar-auth.ts), [`js/wearables-polar.ts`](js/wearables-polar.ts), [`js/wearables-store.ts`](js/wearables-store.ts), [`js/wearables-summary.ts`](js/wearables-summary.ts), [`js/wearables-ultrahuman-auth.ts`](js/wearables-ultrahuman-auth.ts), [`js/wearables-ultrahuman.ts`](js/wearables-ultrahuman.ts), [`js/wearables-whoop-auth.ts`](js/wearables-whoop-auth.ts), [`js/wearables-whoop.ts`](js/wearables-whoop.ts), [`js/wearables-withings-auth.ts`](js/wearables-withings-auth.ts), [`js/wearables-withings.ts`](js/wearables-withings.ts)
+- [`js/wearables-connection-state.ts`](js/wearables-connection-state.ts) → [`js/data.ts`](js/data.ts), [`js/profile.ts`](js/profile.ts), [`js/state.ts`](js/state.ts), [`js/wearable-adapters.ts`](js/wearable-adapters.ts), [`js/wearables-connection-summaries.ts`](js/wearables-connection-summaries.ts), [`js/wearables-credential-vault.ts`](js/wearables-credential-vault.ts)
 - [`js/wearables-connection-summaries.ts`](js/wearables-connection-summaries.ts) → no in-scope imports
-- [`js/wearables-credential-vault.ts`](js/wearables-credential-vault.ts) → [`js/base64.ts`](js/base64.ts), [`js/wearables-store.ts`](js/wearables-store.ts)
+- [`js/wearables-credential-vault.ts`](js/wearables-credential-vault.ts) → [`js/base64.ts`](js/base64.ts), [`js/wearables-store.ts`](js/wearables-store.ts), [`shared/garmin-contract.ts`](shared/garmin-contract.ts)
 - [`js/wearables-detail-modal.ts`](js/wearables-detail-modal.ts) → [`js/action-attributes.ts`](js/action-attributes.ts), [`js/caught-error.ts`](js/caught-error.ts), [`js/charts.ts`](js/charts.ts), [`js/history-view-preferences.ts`](js/history-view-preferences.ts), [`js/modal-lifecycle.ts`](js/modal-lifecycle.ts), [`js/profile.ts`](js/profile.ts), [`js/readonly-history-surfaces.ts`](js/readonly-history-surfaces.ts), [`js/route-lifecycle.ts`](js/route-lifecycle.ts), [`js/state.ts`](js/state.ts), [`js/theme.ts`](js/theme.ts), [`js/utils.ts`](js/utils.ts), [`js/wearable-adapters.ts`](js/wearable-adapters.ts), [`js/wearable-detail-presentation.ts`](js/wearable-detail-presentation.ts), [`js/wearable-strip-empty-presentation.ts`](js/wearable-strip-empty-presentation.ts), [`js/wearables-bp-detail-chart.ts`](js/wearables-bp-detail-chart.ts), [`js/wearables-detail-runtime.ts`](js/wearables-detail-runtime.ts), [`js/wearables-formatters.ts`](js/wearables-formatters.ts), [`js/wearables-manual-detail.ts`](js/wearables-manual-detail.ts), [`js/wearables-manual.ts`](js/wearables-manual.ts), [`js/wearables-store.ts`](js/wearables-store.ts)
 - [`js/wearables-detail-runtime.ts`](js/wearables-detail-runtime.ts) → [`js/runtime-callbacks.ts`](js/runtime-callbacks.ts), [`js/utils.ts`](js/utils.ts)
 - [`js/wearables-disconnect-recovery.ts`](js/wearables-disconnect-recovery.ts) → [`js/data-merge.ts`](js/data-merge.ts), [`js/data.ts`](js/data.ts), [`js/wearables-store.ts`](js/wearables-store.ts)
@@ -5575,6 +5582,9 @@ Native browser modules shipped with the static application.
 - [`js/wearables-fitbit-auth.ts`](js/wearables-fitbit-auth.ts) → [`js/proxy-runtime.ts`](js/proxy-runtime.ts), [`js/utils.ts`](js/utils.ts), [`js/wearable-oauth-state.ts`](js/wearable-oauth-state.ts), [`js/wearable-oauth-tokens.ts`](js/wearable-oauth-tokens.ts), [`js/wearables-auth-runtime.ts`](js/wearables-auth-runtime.ts)
 - [`js/wearables-fitbit.ts`](js/wearables-fitbit.ts) → [`js/caught-error.ts`](js/caught-error.ts), [`js/proxy-runtime.ts`](js/proxy-runtime.ts), [`js/utils.ts`](js/utils.ts), [`js/wearable-daily-row.ts`](js/wearable-daily-row.ts), [`js/wearable-fetch-scope.ts`](js/wearable-fetch-scope.ts)
 - [`js/wearables-formatters.ts`](js/wearables-formatters.ts) → [`js/wearable-adapters.ts`](js/wearable-adapters.ts)
+- [`js/wearables-garmin-auth.ts`](js/wearables-garmin-auth.ts) → [`js/wearable-adapters.ts`](js/wearable-adapters.ts), [`js/wearables-garmin.ts`](js/wearables-garmin.ts), [`shared/garmin-contract.ts`](shared/garmin-contract.ts)
+- [`js/wearables-garmin-connect.ts`](js/wearables-garmin-connect.ts) → [`js/caught-error.ts`](js/caught-error.ts), [`js/data.ts`](js/data.ts), [`js/profile.ts`](js/profile.ts), [`js/state.ts`](js/state.ts), [`js/utils.ts`](js/utils.ts), [`js/wearable-adapters.ts`](js/wearable-adapters.ts), [`js/wearables-connection-state.ts`](js/wearables-connection-state.ts), [`js/wearables-credential-vault.ts`](js/wearables-credential-vault.ts), [`js/wearables-disconnect-recovery.ts`](js/wearables-disconnect-recovery.ts), [`js/wearables-garmin-auth.ts`](js/wearables-garmin-auth.ts) *(dynamic)*, [`js/wearables-garmin.ts`](js/wearables-garmin.ts) *(dynamic)*, [`js/wearables-store.ts`](js/wearables-store.ts), [`js/wearables-summary.ts`](js/wearables-summary.ts), [`shared/garmin-contract.ts`](shared/garmin-contract.ts)
+- [`js/wearables-garmin.ts`](js/wearables-garmin.ts) → [`js/proxy-runtime.ts`](js/proxy-runtime.ts), [`js/wearable-adapters.ts`](js/wearable-adapters.ts), [`js/wearable-daily-row.ts`](js/wearable-daily-row.ts), [`shared/garmin-contract.ts`](shared/garmin-contract.ts)
 - [`js/wearables-google-health-auth.ts`](js/wearables-google-health-auth.ts) → [`js/proxy-runtime.ts`](js/proxy-runtime.ts), [`js/utils.ts`](js/utils.ts), [`js/wearable-oauth-state.ts`](js/wearable-oauth-state.ts), [`js/wearable-oauth-tokens.ts`](js/wearable-oauth-tokens.ts), [`js/wearables-auth-runtime.ts`](js/wearables-auth-runtime.ts)
 - [`js/wearables-google-health.ts`](js/wearables-google-health.ts) → [`js/caught-error.ts`](js/caught-error.ts), [`js/proxy-runtime.ts`](js/proxy-runtime.ts), [`js/utils.ts`](js/utils.ts), [`js/wearable-fetch-scope.ts`](js/wearable-fetch-scope.ts)
 - [`js/wearables-manual-detail.ts`](js/wearables-manual-detail.ts) → [`js/caught-error.ts`](js/caught-error.ts), [`js/profile.ts`](js/profile.ts), [`js/runtime-callbacks.ts`](js/runtime-callbacks.ts), [`js/state.ts`](js/state.ts), [`js/utils.ts`](js/utils.ts), [`js/wearable-adapters.ts`](js/wearable-adapters.ts), [`js/wearables-detail-runtime.ts`](js/wearables-detail-runtime.ts), [`js/wearables-entry-presentation.ts`](js/wearables-entry-presentation.ts), [`js/wearables-formatters.ts`](js/wearables-formatters.ts), [`js/wearables-manual-form-ui.ts`](js/wearables-manual-form-ui.ts), [`js/wearables-manual.ts`](js/wearables-manual.ts)
@@ -5591,7 +5601,7 @@ Native browser modules shipped with the static application.
 - [`js/wearables-settings-component.ts`](js/wearables-settings-component.ts) → [`js/components/WearablesSettings.svelte`](js/components/WearablesSettings.svelte)
 - [`js/wearables-settings-contract.ts`](js/wearables-settings-contract.ts) → no in-scope imports
 - [`js/wearables-settings-groups.ts`](js/wearables-settings-groups.ts) → [`js/legal-consent-presentation.ts`](js/legal-consent-presentation.ts)
-- [`js/wearables-settings-panel.ts`](js/wearables-settings-panel.ts) → [`js/caught-error.ts`](js/caught-error.ts), [`js/history-view-preferences.ts`](js/history-view-preferences.ts), [`js/manual-reading-fields.ts`](js/manual-reading-fields.ts), [`js/profile.ts`](js/profile.ts), [`js/state.ts`](js/state.ts), [`js/url-safety.ts`](js/url-safety.ts), [`js/utils.ts`](js/utils.ts), [`js/wearable-adapters.ts`](js/wearable-adapters.ts), [`js/wearables-apple-health.ts`](js/wearables-apple-health.ts) *(dynamic)*, [`js/wearables-connect.ts`](js/wearables-connect.ts), [`js/wearables-manual.ts`](js/wearables-manual.ts), [`js/wearables-settings-component.ts`](js/wearables-settings-component.ts), [`js/wearables-settings-groups.ts`](js/wearables-settings-groups.ts), [`js/wearables-settings-runtime.ts`](js/wearables-settings-runtime.ts), [`js/wearables-settings-view.ts`](js/wearables-settings-view.ts), [`js/wearables-store.ts`](js/wearables-store.ts), [`js/wearables-summary.ts`](js/wearables-summary.ts), [`js/wearables-whoop-storage.ts`](js/wearables-whoop-storage.ts) *(dynamic)*
+- [`js/wearables-settings-panel.ts`](js/wearables-settings-panel.ts) → [`js/caught-error.ts`](js/caught-error.ts), [`js/history-view-preferences.ts`](js/history-view-preferences.ts), [`js/manual-reading-fields.ts`](js/manual-reading-fields.ts), [`js/profile.ts`](js/profile.ts), [`js/state.ts`](js/state.ts), [`js/url-safety.ts`](js/url-safety.ts), [`js/utils.ts`](js/utils.ts), [`js/wearable-adapters.ts`](js/wearable-adapters.ts), [`js/wearables-apple-health.ts`](js/wearables-apple-health.ts) *(dynamic)*, [`js/wearables-connect.ts`](js/wearables-connect.ts), [`js/wearables-manual.ts`](js/wearables-manual.ts), [`js/wearables-settings-component.ts`](js/wearables-settings-component.ts), [`js/wearables-settings-groups.ts`](js/wearables-settings-groups.ts), [`js/wearables-settings-runtime.ts`](js/wearables-settings-runtime.ts), [`js/wearables-settings-view.ts`](js/wearables-settings-view.ts), [`js/wearables-store.ts`](js/wearables-store.ts), [`js/wearables-summary.ts`](js/wearables-summary.ts), [`js/wearables-whoop-storage.ts`](js/wearables-whoop-storage.ts) *(dynamic)*, [`shared/garmin-contract.ts`](shared/garmin-contract.ts)
 - [`js/wearables-settings-runtime.ts`](js/wearables-settings-runtime.ts) → [`js/runtime-callbacks.ts`](js/runtime-callbacks.ts), [`js/settings-runtime-bridge.ts`](js/settings-runtime-bridge.ts), [`js/utils.ts`](js/utils.ts)
 - [`js/wearables-settings-view.ts`](js/wearables-settings-view.ts) → [`js/brand-assets.ts`](js/brand-assets.ts), [`js/url-safety.ts`](js/url-safety.ts), [`js/wearable-adapters.ts`](js/wearable-adapters.ts), [`js/wearables-connect.ts`](js/wearables-connect.ts), [`js/wearables-settings-groups.ts`](js/wearables-settings-groups.ts)
 - [`js/wearables-store.ts`](js/wearables-store.ts) → [`js/transaction-completion.ts`](js/transaction-completion.ts), [`js/wearables-manual-lock.ts`](js/wearables-manual-lock.ts), [`js/wearables-whoop-storage.ts`](js/wearables-whoop-storage.ts) *(dynamic)*, [`js/withings-measurement-version.ts`](js/withings-measurement-version.ts)
@@ -5637,7 +5647,7 @@ Native browser modules shipped with the static application.
 
 <details><summary><code>WearablesSettings.svelte</code> family — 1 module</summary>
 
-- [`js/components/WearablesSettings.svelte`](js/components/WearablesSettings.svelte) → [`js/wearables-settings-classes.ts`](js/wearables-settings-classes.ts)
+- [`js/components/WearablesSettings.svelte`](js/components/WearablesSettings.svelte) → [`js/components/wearables/GarminPrompt.svelte`](js/components/wearables/GarminPrompt.svelte), [`js/wearables-settings-classes.ts`](js/wearables-settings-classes.ts)
 
 </details>
 
@@ -5730,6 +5740,12 @@ Runtime-neutral contracts shared by browser and server modules.
 
 </details>
 
+<details><summary><code>garmin</code> family — 1 module</summary>
+
+- [`shared/garmin-contract.ts`](shared/garmin-contract.ts) → no in-scope imports
+
+</details>
+
 <details><summary><code>history</code> family — 1 module</summary>
 
 - [`shared/history-view-contract.ts`](shared/history-view-contract.ts) → no in-scope imports
@@ -5785,7 +5801,7 @@ Hosted request handlers shared by Vercel and Node deployment entry points.
 
 <details><summary><code>proxy</code> family — 1 module</summary>
 
-- [`api/proxy.ts`](api/proxy.ts) → [`api/cams-relay.ts`](api/cams-relay.ts), [`api/postal-geocode.ts`](api/postal-geocode.ts), [`lib/error-utils.ts`](lib/error-utils.ts), [`lib/hosted-transition.ts`](lib/hosted-transition.ts), [`lib/oauth-token-form.ts`](lib/oauth-token-form.ts), [`lib/proxy-policy.ts`](lib/proxy-policy.ts), [`lib/proxy-rate-limit.ts`](lib/proxy-rate-limit.ts) *(dynamic)*, [`lib/proxy-response.ts`](lib/proxy-response.ts), [`lib/proxy-upstream.ts`](lib/proxy-upstream.ts)
+- [`api/proxy.ts`](api/proxy.ts) → [`api/cams-relay.ts`](api/cams-relay.ts), [`api/postal-geocode.ts`](api/postal-geocode.ts), [`lib/error-utils.ts`](lib/error-utils.ts), [`lib/garmin-relay.ts`](lib/garmin-relay.ts), [`lib/hosted-transition.ts`](lib/hosted-transition.ts), [`lib/oauth-token-form.ts`](lib/oauth-token-form.ts), [`lib/proxy-policy.ts`](lib/proxy-policy.ts), [`lib/proxy-rate-limit.ts`](lib/proxy-rate-limit.ts) *(dynamic)*, [`lib/proxy-response.ts`](lib/proxy-response.ts), [`lib/proxy-upstream.ts`](lib/proxy-upstream.ts)
 
 </details>
 
@@ -5872,7 +5888,7 @@ Node-only policy and transport code shared by hosted runtimes.
 <details><summary><code>dev</code> family — 4 modules</summary>
 
 - [`lib/dev-agent-host.ts`](lib/dev-agent-host.ts) → [`lib/agent-host-storage.ts`](lib/agent-host-storage.ts), [`lib/local-agent-registry.ts`](lib/local-agent-registry.ts), [`shared/agent-host-protocol.ts`](shared/agent-host-protocol.ts), [`shared/agent-tool-contract.ts`](shared/agent-tool-contract.ts)
-- [`lib/dev-api-proxy.ts`](lib/dev-api-proxy.ts) → [`lib/oauth-token-form.ts`](lib/oauth-token-form.ts), [`lib/proxy-network.ts`](lib/proxy-network.ts), [`lib/proxy-policy.ts`](lib/proxy-policy.ts)
+- [`lib/dev-api-proxy.ts`](lib/dev-api-proxy.ts) → [`lib/garmin-relay.ts`](lib/garmin-relay.ts), [`lib/oauth-token-form.ts`](lib/oauth-token-form.ts), [`lib/proxy-network.ts`](lib/proxy-network.ts), [`lib/proxy-policy.ts`](lib/proxy-policy.ts)
 - [`lib/dev-catalog.ts`](lib/dev-catalog.ts) → no in-scope imports
 - [`lib/dev-url-fetch.ts`](lib/dev-url-fetch.ts) → [`lib/error-utils.ts`](lib/error-utils.ts), [`lib/proxy-policy.ts`](lib/proxy-policy.ts), [`lib/proxy-upstream.ts`](lib/proxy-upstream.ts)
 
@@ -5881,6 +5897,13 @@ Node-only policy and transport code shared by hosted runtimes.
 <details><summary><code>error</code> family — 1 module</summary>
 
 - [`lib/error-utils.ts`](lib/error-utils.ts) → no in-scope imports
+
+</details>
+
+<details><summary><code>garmin</code> family — 2 modules</summary>
+
+- [`lib/garmin-auth.ts`](lib/garmin-auth.ts) → [`lib/proxy-response.ts`](lib/proxy-response.ts), [`lib/proxy-upstream.ts`](lib/proxy-upstream.ts), [`shared/garmin-contract.ts`](shared/garmin-contract.ts)
+- [`lib/garmin-relay.ts`](lib/garmin-relay.ts) → [`lib/garmin-auth.ts`](lib/garmin-auth.ts), [`lib/proxy-policy.ts`](lib/proxy-policy.ts), [`lib/proxy-rate-limit.ts`](lib/proxy-rate-limit.ts) *(dynamic)*, [`lib/proxy-response.ts`](lib/proxy-response.ts), [`shared/garmin-contract.ts`](shared/garmin-contract.ts)
 
 </details>
 
@@ -5945,7 +5968,7 @@ Node-only policy and transport code shared by hosted runtimes.
 <details><summary><code>proxy</code> family — 5 modules</summary>
 
 - [`lib/proxy-network.ts`](lib/proxy-network.ts) → [`lib/error-utils.ts`](lib/error-utils.ts), [`lib/proxy-policy.ts`](lib/proxy-policy.ts)
-- [`lib/proxy-policy.ts`](lib/proxy-policy.ts) → no in-scope imports
+- [`lib/proxy-policy.ts`](lib/proxy-policy.ts) → [`shared/garmin-contract.ts`](shared/garmin-contract.ts)
 - [`lib/proxy-rate-limit.ts`](lib/proxy-rate-limit.ts) → [`lib/runtime-env.ts`](lib/runtime-env.ts)
 - [`lib/proxy-response.ts`](lib/proxy-response.ts) → [`lib/proxy-policy.ts`](lib/proxy-policy.ts)
 - [`lib/proxy-upstream.ts`](lib/proxy-upstream.ts) → [`lib/error-utils.ts`](lib/error-utils.ts), [`lib/proxy-network.ts`](lib/proxy-network.ts), [`lib/proxy-policy.ts`](lib/proxy-policy.ts), [`lib/runtime-env.ts`](lib/runtime-env.ts)

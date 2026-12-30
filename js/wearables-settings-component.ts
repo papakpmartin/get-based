@@ -3,7 +3,9 @@ import type { WearablesSettingsComponentView, WearablesSettingsSnapshot, Wearabl
 let component: WearablesSettingsComponentView | null = null;
 let target: HTMLElement | null = null;
 let view: WearablesSettingsView | null = null;
+let lifetime: AbortController | null = null;
 export function disposeWearablesSettings(): void {
+  lifetime?.abort(); lifetime = null;
   if (component) { void unmount(component); flushSync(); }
   component = null; target = null; view = null;
 }
@@ -14,8 +16,18 @@ export function mountWearablesSettings(host: HTMLElement, initial: WearablesSett
   const root = host.querySelector('[data-wearables-view]');
   const isCurrent = () => !!root && host.contains(root) && component === owner && target === host && host.isConnected;
   const apply = (action: () => void) => { if (isCurrent()) flushSync(action); };
-  view = { isCurrent, profileId: initial.profileId,
-    update: next => apply(() => owner.update(next)),
+  lifetime = new AbortController();
+  view = { isCurrent, profileId: initial.profileId, disposed: lifetime.signal,
+    update: next => {
+      if (isCurrent() && next.profileId !== initial.profileId) mountWearablesSettings(host, next);
+      else apply(() => owner.update(next));
+    },
+    requestGarminPrompt: async (spec, signal) => {
+      if (!isCurrent() || signal.aborted) return null;
+      const answer = await flushSync(() => owner.requestGarminPrompt(spec, signal));
+      return isCurrent() && !signal.aborted ? answer : null;
+    },
+    setGarminProgress: message => apply(() => owner.setGarminProgress(message)),
     setManualCounts: message => apply(() => owner.setManualCounts(message)),
     setPending: (adapterId,busy) => apply(() => owner.setPending(adapterId,busy)),
     setImportProgress: progress => apply(() => owner.setImportProgress(progress)),

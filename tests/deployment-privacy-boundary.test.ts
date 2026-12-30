@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { classifyHostedProxyRequest } from '../lib/proxy-policy.js';
 
 import {
   SELF_HOSTED_WEARABLE_MESSAGE,
@@ -10,6 +11,9 @@ import {
 } from '../js/wearable-adapters.js';
 
 describe('official hosted plaintext boundary', () => {
+  it.each(['connectapi', 'sso'])('excludes Garmin %s from hosted public pages', host => {
+    expect(classifyHostedProxyRequest({ url: `https://${host}.garmin.com./`, method: 'GET', purpose: 'public-page' }).ok).toBe(false);
+  });
   it.each([
     'getbased.health',
     'app.getbased.health',

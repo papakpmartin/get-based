@@ -12,6 +12,8 @@
 // pick it up automatically.
 //
 import { isOfficialGetbasedHost } from './url-safety.js';
+import { getProxyApiUrl } from './proxy-runtime.js';
+import { GARMIN_CONTRACT_VERSION, hasGarminSummary } from '../shared/garmin-contract.js';
 
 export interface CanonicalWearableMetric {
   id: string;
@@ -43,7 +45,7 @@ export interface WearableAdapter {
   id: string;
   displayName: string;
   label?: string; // Optional report metadata; built-in adapters currently omit it.
-  authType: 'pat' | 'oauth2' | 'file-import' | 'manual';
+  authType: 'pat' | 'oauth2' | 'credentials' | 'file-import' | 'manual';
   authDocsUrl?: string;
   selfHostDocsUrl?: string;
   manageAccessUrl?: string;
@@ -537,6 +539,12 @@ export const ADAPTERS: WearableAdapter[] = [
   },
 
   {
+    id: 'garmin', displayName: 'Garmin Connect', authType: 'credentials', apiHost: 'connectapi.garmin.com',
+    beta: true, betaHidden: true, experimentalSelfHost: true, selfHostOnly: true, hostConfiguredOnly: true,
+    privacyNotice: 'Your deployment handles sign-in. Tokens and history are encrypted on this device. Disconnect removes local access only.',
+    metrics: {},
+  },
+  {
     // Manual entry — user-authored weight/BP/pulse records treated as a
     // first-class source. No OAuth, no file import, no live sync. The
     // dashboard strip and per-metric source picker render these alongside
@@ -620,10 +628,25 @@ export function adapterById(id: unknown) {
 
 const _oauthOverrides: Record<string, string> = Object.create(null);
 const _oauthConfigured: Record<string, boolean> = Object.create(null);
+let garminConfigured = false;
+export function applyGarminConfigured(value: unknown) { garminConfigured = value === true; }
+
+export function isWearableAdapterAvailable(input: WearableAdapterInput, locationLike: WearableLocation = globalThis.location) {
+  const adapter = typeof input === 'string' ? adapterById(input) : input;
+  if (!adapter || isWearableRelayUnavailable(adapter, locationLike)) return false;
+  if (adapter.authType !== 'credentials') return !adapter.hostConfiguredOnly || isOAuthAdapterConfigured(adapter);
+  try {
+    return adapter.id === 'garmin' && garminConfigured && hasGarminSummary(GARMIN_CONTRACT_VERSION)
+      && getProxyApiUrl(locationLike) === '/api/proxy' && typeof navigator.locks?.request === 'function'
+      && !!globalThis.indexedDB && !!globalThis.crypto?.subtle && typeof localStorage.setItem === 'function'
+      && typeof localStorage.getItem === 'function' && typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function';
+  } catch { return false; }
+}
 
 export function applyOAuthOverrides(overrides: unknown) {
   if (!overrides || typeof overrides !== 'object') return;
   for (const [id, clientId] of Object.entries(overrides)) {
+    if (id === 'garmin') continue;
     if (typeof clientId === 'string' && clientId.trim()) {
       _oauthOverrides[id] = clientId.trim();
     }
@@ -633,6 +656,7 @@ export function applyOAuthOverrides(overrides: unknown) {
 export function applyOAuthConfigured(configured: unknown) {
   if (!configured || typeof configured !== 'object') return;
   for (const [id, value] of Object.entries(configured)) {
+    if (id === 'garmin') continue;
     if (typeof value === 'boolean') _oauthConfigured[id] = value;
   }
 }
@@ -662,6 +686,7 @@ export function isWearableRelayUnavailable(adapterOrId: WearableAdapterInput, lo
 
 // Test/debug surface — never relied on by production code paths.
 export function _resetOAuthOverrides() {
+  applyGarminConfigured(false);
   for (const k of Object.keys(_oauthOverrides)) delete _oauthOverrides[k];
   for (const k of Object.keys(_oauthConfigured)) delete _oauthConfigured[k];
 }
@@ -687,6 +712,7 @@ export function visibleAdapters(connectedIds: readonly string[] = [], locationLi
   const connected = new Set(connectedIds);
   const developerHost = isWearableDeveloperHost(locationLike);
   const visible = ADAPTERS.filter(adapter => {
+    if (adapter.authType === 'credentials') return connected.has(adapter.id) || isWearableAdapterAvailable(adapter, locationLike);
     if (!adapter.betaHidden || connected.has(adapter.id) || escape) return true;
     if (!adapter.experimentalSelfHost) return false;
     return developerHost || isOAuthAdapterConfigured(adapter);

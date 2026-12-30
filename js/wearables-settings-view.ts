@@ -1,7 +1,7 @@
 import type { WearableAdapter } from './wearable-adapters.js';
 import type { WearableConnection } from './wearable-persistence-types.js';
 import type { WearablesAction, WearablesRow, WearablesSettingsSnapshot } from './wearables-settings-contract.js';
-import { adapterById, visibleAdapters, getOAuthClientId, isOAuthAdapterConfigured, isWearableRelayUnavailable } from './wearable-adapters.js';
+import { adapterById, visibleAdapters, getOAuthClientId, isOAuthAdapterConfigured, isWearableAdapterAvailable, isWearableRelayUnavailable } from './wearable-adapters.js';
 import { brandAsset } from './brand-assets.js';
 import { groupWearableAdapters } from './wearables-settings-groups.js';
 import { listConnectedSources, getConnection } from './wearables-connect.js';
@@ -21,7 +21,8 @@ function action(action: WearablesAction['action'], label: string, adapter?: stri
 function row(adapter: WearableAdapter, connected: boolean): WearablesRow {
   const conn = connected ? getConnection(adapter.id) : null;
   const asset = brandAsset(adapter.id);
-  const unavailable = isWearableRelayUnavailable(adapter) || (adapter.hostConfiguredOnly && !isOAuthAdapterConfigured(adapter));
+  const unavailable = !isWearableAdapterAvailable(adapter);
+  const credentials = adapter.authType === 'credentials';
   const pending = adapter.authType === 'oauth2' && !unavailable && (getOAuthClientId(adapter) || '').startsWith('REPLACE_WITH_');
   const apple = adapter.authType === 'file-import' && adapter.id === 'apple_health';
   const result: WearablesRow = {
@@ -38,6 +39,7 @@ function row(adapter: WearableAdapter, connected: boolean): WearablesRow {
     result.status = 'Connected'; result.tone = 'success';
     result.updated = conn?.lastSyncAt ? `Updated ${formatWearableUpdated(conn.lastSyncAt).toLowerCase()}` : 'Waiting for first update';
   } else if (pending) result.status = 'Not available yet';
+  else if (credentials) result.status = 'Ready to connect';
   else if (adapter.experimentalSelfHost) result.status = 'Available when self-hosted';
   else if (adapter.integrationKind === 'aggregator') result.status = 'Connect through Google Health';
   else if (apple) result.status = 'Import from a file';
@@ -45,7 +47,17 @@ function row(adapter: WearableAdapter, connected: boolean): WearablesRow {
     result.primaryAction = conn?.needsReauth
       ? { ...action('connect','Reconnect',adapter.id), ariaLabel: `Reconnect ${adapter.displayName}` }
       : apple ? action('pick-apple-health-file','Import')
-      : adapter.authType === 'oauth2' ? { ...action('connect','Connect',adapter.id), ariaLabel: `Connect ${adapter.displayName}` } : undefined;
+      : adapter.authType === 'oauth2' || credentials ? { ...action('connect','Connect',adapter.id), ariaLabel: `Connect ${adapter.displayName}` } : undefined;
+  }
+  if (credentials) {
+    result.detail = 'credentials';
+    if (adapter.privacyNotice) result.notices.push(adapter.privacyNotice);
+    if (unavailable) result.explanation = `${adapter.displayName} is unavailable on this deployment or device. Imports are paused.`;
+    if (connected && !unavailable && !conn?.needsReauth) {
+      result.actions.push(action('sync-now', 'Update now', adapter.id), action('backfill', 'Import last 90 days', adapter.id, 'secondary'));
+    }
+    if (connected) result.actions.push(action('disconnect', 'Disconnect and remove data', adapter.id, 'danger'));
+    return result;
   }
   const acct = (conn?.account || {}) as Record<string, unknown>;
   const migrationNotice = adapter.legacyMigrationOnly ? adapter.deprecationNotice || 'This connection must be migrated.' : '';
@@ -100,7 +112,7 @@ export function buildWearablesSettingsSnapshot(profileId: string, stripHidden: b
   const connected = listConnectedSources();
   const groups = groupWearableAdapters(visibleAdapters(Object.keys(connected)), connected, adapter => {
     const conn: WearableConnection | null = getConnection(adapter.id);
-    return adapter.legacyMigrationOnly || conn?.needsReauth || isWearableRelayUnavailable(adapter) || (adapter.hostConfiguredOnly && !isOAuthAdapterConfigured(adapter));
+    return adapter.legacyMigrationOnly || conn?.needsReauth || !isWearableAdapterAvailable(adapter);
   });
   return { profileId, stripHidden, groups: groups.map(group => ({ id: group.id, title: group.title, hint: group.hint, rows: group.items.map(adapter => row(adapter, !!connected[adapter.id])) })) };
 }

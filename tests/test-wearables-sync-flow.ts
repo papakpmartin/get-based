@@ -85,6 +85,7 @@ function mockFetch(input: Parameters<typeof fetch>[0], init?: Parameters<typeof 
   let body: FixtureProxyBody = {};
   try { body = ((JSON.parse as (input: unknown) => unknown)(init?.body || '{}') as FixtureProxyBody); } catch {}
   calls.push({ url: body.url, method: body.method });
+  if ('wearable_runtime_config' in body) return Promise.resolve(Response.json({ overrides: {}, configured: { garmin: false } }));
   for (const r of routes) {
     const ok = (typeof r.matcher === 'string') ? (body.url as string | undefined)?.includes(r.matcher) : (r.matcher.test as (value: unknown) => boolean)(body.url || '');
     if (ok) {

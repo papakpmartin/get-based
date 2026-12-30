@@ -1,4 +1,5 @@
 import {isHostedRecoveryRequest} from '../lib/hosted-transition.js';
+import { GARMIN_ACTIONS, garminDeployment, handleGarminRelay } from '../lib/garmin-relay.js';
 import { createOAuthTokenForm } from '../lib/oauth-token-form.js';
 import type { OAuthTokenFields, OAuthTokenFormSpec } from '../lib/oauth-token-form.js';
 import { proxyJsonResponse } from '../lib/proxy-response.js';
@@ -15,6 +16,7 @@ import {
   classifyHostedProxyRequest,
   isAllowedProxyCallerOrigin,
   isAllowedProxyUrl,
+  isGarminServiceUrl,
   isGetbasedOperatedRelayHost,
   normalizeProxyMethod,
   proxyCorsHeaders as corsHeaders,
@@ -128,8 +130,9 @@ export async function handler(req: Request) {
   }
 
   let payload: Record<string, unknown>;
+  let rawBody: string;
   try {
-    const rawBody = await readRequestTextWithCap(req, PROXY_MAX_REQUEST_BYTES);
+    rawBody = await readRequestTextWithCap(req, PROXY_MAX_REQUEST_BYTES);
     payload = JSON.parse(rawBody);
   } catch (error) {
     if (errorCode(error) === 'PROXY_REQUEST_TOO_LARGE') {
@@ -141,7 +144,9 @@ export async function handler(req: Request) {
     return proxyJsonResponse(req, 400, { error: 'Proxy payload must be an object' });
   }
 
+  const garminActions = GARMIN_ACTIONS.filter(key => Object.hasOwn(payload, key));
   const selectedOperations = [
+    ...garminActions,
     payload.wearable_runtime_config === true,
     Boolean(payload.oura_token_exchange),
     Boolean(payload.oura_token_refresh),
@@ -159,7 +164,8 @@ export async function handler(req: Request) {
     payload.meteo === 'postal_geocode',
     Object.prototype.hasOwnProperty.call(payload, 'url'),
   ].filter(Boolean).length;
-  if (selectedOperations !== 1) {
+  if (selectedOperations !== 1 || Object.hasOwn(payload, 'garmin_token_refresh')
+      || (garminActions.length && Object.keys(payload).length !== 1)) {
     return proxyJsonResponse(req, 400, { error: 'Proxy request must select exactly one operation' });
   }
 
@@ -169,7 +175,7 @@ export async function handler(req: Request) {
       error: 'The hosted app does not accept plaintext location relay requests.',
     });
   }
-  const selfHostOnlyOperation = [
+  const selfHostOnlyOperation = garminActions[0] ?? [
     'ultrahuman_token_exchange',
     'ultrahuman_token_refresh',
     'whoop_token_exchange',
@@ -180,7 +186,7 @@ export async function handler(req: Request) {
   if (operatedHost && selfHostOnlyOperation) {
     return proxyJsonResponse(req, 403, {
       code: 'SELF_HOST_ONLY_PROVIDER',
-      error: 'This provider is available only on a user-controlled deployment configured with its own OAuth application.',
+      error: 'This provider is available only on a user-controlled deployment.',
     });
   }
   const operatedOAuthError = operatedHost ? validateOperatedOAuthPayload(payload) : '';
@@ -197,7 +203,7 @@ export async function handler(req: Request) {
   // Health is enabled only when this deployment explicitly opts in and
   // provides both credentials; only the boolean capability and public client
   // ID reach the browser.
-  if (payload.wearable_runtime_config) {
+  if (payload.wearable_runtime_config === true) {
     const env = (typeof process !== 'undefined' && process.env) ? process.env : {};
     const overrides: Record<string, string> = {};
     for (const [key, id] of [
@@ -221,6 +227,7 @@ export async function handler(req: Request) {
         && Boolean(hasEnv('ULTRAHUMAN_CLIENT_ID') && hasEnv('ULTRAHUMAN_CLIENT_SECRET')),
       whoop: !operatedHost && env.WHOOP_ENABLED === 'true'
         && Boolean(hasEnv('WHOOP_CLIENT_ID') && hasEnv('WHOOP_CLIENT_SECRET')),
+      garmin: Boolean(garminDeployment(req, env)),
     };
     return proxyJsonResponse(req, 200, { overrides, configured });
   }
@@ -267,6 +274,10 @@ export async function handler(req: Request) {
   // browser or stored in profile data.
   if (payload.google_health_token_exchange || payload.google_health_token_refresh) {
     return handleGoogleHealthTokenRequest(payload, req);
+  }
+
+  if (garminActions.length || isGarminServiceUrl(payload.url)) {
+    return handleGarminRelay(payload, req, process.env, Buffer.byteLength(rawBody));
   }
 
   // ─── CAMS atmosphere relay (getbased-uvdata) ────────────────────
@@ -335,16 +346,8 @@ export async function handler(req: Request) {
     }
     const upstreamRes = await fetchWithValidatedRedirects(url, fetchOpts, {
       signal: req.signal,
-      ...(hostedOperation === 'public-page' ? {
-        validateUrl: candidate => {
-          try {
-            const parsed = new URL(candidate);
-            return !parsed.port || parsed.port === '443';
-          } catch {
-            return false;
-          }
-        },
-      } : {}),
+      validateUrl: candidate => !isGarminServiceUrl(candidate)
+        && (hostedOperation !== 'public-page' || !new URL(candidate).port),
     });
 
     // For non-streaming responses or errors, forward as-is
@@ -435,7 +438,9 @@ async function relayGuardedText(
   url: string, options: ProxyRequestOptions, req: ProxyRelayRequest, fallback: string,
 ) {
   try {
-    const response = await fetchWithValidatedRedirects(url, options, { signal: req.signal });
+    const response = await fetchWithValidatedRedirects(url, options, {
+      signal: req.signal, validateUrl: candidate => !isGarminServiceUrl(candidate),
+    });
     const isNullBodyStatus = NULL_BODY_STATUSES.has(response.status);
     const body = isNullBodyStatus
       ? (await response.body?.cancel?.().catch(() => {}), null)

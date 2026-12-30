@@ -3,7 +3,7 @@ import { state } from './state.js';
 import { isActiveProfileDataOwner } from './profile.js';
 import { isContextSourceEnabled } from './context-source-registry.js';
 import { getContextDisclosureFingerprint } from './lab-context-settings.js';
-import { adapterById, isOAuthAdapterConfigured, isWearableRelayUnavailable } from './wearable-adapters.js';
+import { adapterById, isWearableAdapterAvailable } from './wearable-adapters.js';
 import { hasLocalWearableCredential, usesWearableCredentialVault } from './wearables-credential-vault.js';
 import type { AppNavigationRequest } from '../shared/app-navigation-contract.js';
 import type { AppNavigationReceipt } from './app-navigation-runtime.js';
@@ -19,10 +19,11 @@ function configuredSources() {
   return Object.entries(state.importedData.wearableConnections || {}).flatMap(([id, raw]) => {
     const adapter = adapterById(id); if (!adapter || !raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
     const connection = raw as Record<string, unknown>; if (!stamp(connection.connectedAt)) return [];
-    const credentials = !!(connection.accessToken || connection.refreshToken) || usesWearableCredentialVault(id)
-      && !!connection.hasStoredCredentials && hasLocalWearableCredential(state.currentProfile, id, connection.credentialGeneration);
-    const unavailable = !!adapter.legacyMigrationOnly || isWearableRelayUnavailable(adapter) || !!adapter.hostConfiguredOnly && !isOAuthAdapterConfigured(adapter);
-    const refreshAvailable = !unavailable && !connection.needsReauth && credentials && ['pat', 'oauth2'].includes(adapter.authType);
+    const credentials = (adapter.authType !== 'credentials' && !!(connection.accessToken || connection.refreshToken))
+      || (usesWearableCredentialVault(id) && !!connection.hasStoredCredentials
+        && hasLocalWearableCredential(state.currentProfile, id, connection.credentialGeneration));
+    const unavailable = !!adapter.legacyMigrationOnly || !isWearableAdapterAvailable(adapter);
+    const refreshAvailable = !unavailable && !connection.needsReauth && credentials && ['pat', 'oauth2', 'credentials'].includes(adapter.authType);
     return [{ id, name: adapter.displayName, kind: adapter.authType,
       status: unavailable ? 'unavailable' : connection.needsReauth ? 'needs_reauthentication' : refreshAvailable ? 'configured' : 'native_action_required',
       lastSuccessfulSyncAt: stamp(connection.lastSyncAt), refreshAvailable }];

@@ -10,6 +10,17 @@ function mount(initial = snapshot) {
   return { host,view:mountWearablesSettings(host,initial) };
 }
 afterEach(() => { disposeWearablesSettings(); document.body.replaceChildren(); });
+it('drops obsolete Garmin progress and rejects prompt requests from a stale view', async () => {
+  const {host,view}=mount();
+  view.setGarminProgress('Checking Garmin…');
+  expect(host.textContent).toContain('Checking Garmin…');
+  view.update({...snapshot,profileId:'profile-b'});
+  expect(view.disposed.aborted).toBe(true);
+  view.setGarminProgress('STALE');
+  await expect(view.requestGarminPrompt({kind:'credentials'},new AbortController().signal)).resolves.toBeNull();
+  expect(host.textContent).not.toMatch(/Checking Garmin|STALE/);
+  expect(host.querySelector('dialog')).toBeNull();
+});
 it('escapes account text and action attributes without raw HTML or inline handlers', () => {
   mount({ ...snapshot,groups:[{...snapshot.groups[0]!,rows:[{...manual,identity:'<img src=x onerror=alert(1)>',actions:[{action:'disconnect',adapter:'synthetic"id',label:'Remove'}]}]}] });
   expect(document.querySelector('.wearable-adapter-identity')!.textContent).toBe('<img src=x onerror=alert(1)>');

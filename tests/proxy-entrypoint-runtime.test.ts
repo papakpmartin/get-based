@@ -112,7 +112,7 @@ describe('proxy production entrypoint', () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
       overrides: {},
-      configured: { google_health: false, ultrahuman: false, whoop: false },
+      configured: { google_health: false, ultrahuman: false, whoop: false, garmin: false },
     });
 
     const generic = new Request('https://app.getbased.health/api/proxy', {

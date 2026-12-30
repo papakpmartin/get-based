@@ -286,7 +286,7 @@ test('wearables connect browser coverage exercises runtime config, stale sync, P
         if (runtimeConfigCalls === 1) return jsonResponse({ error: 'temporary runtime-config failure' }, 503);
         return jsonResponse({
           overrides: { oura: 'runtime-oura-client', polar: 'runtime-polar-client', google_health: 'runtime-google-health-client' },
-          configured: { google_health: true },
+          configured: { google_health: true, garmin: false },
         });
       }
       if (proxy.polar_token_exchange) {
