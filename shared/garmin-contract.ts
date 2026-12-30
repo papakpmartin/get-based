@@ -32,8 +32,9 @@ export function isGarminToken(value: unknown): value is string {
 
 const api = 'https://connectapi.garmin.com';
 const sso = 'https://sso.garmin.com/mobile';
-// Synthetic candidate only. Confirm the deployment callback and step schemas before approval.
-export const GARMIN_SERVICE_URL = 'https://sso.garmin.com/sso/getbased';
+// Mobile service URL targeted by the GCM_ANDROID_DARK client identity.
+// Observed 2026-12-29 against the live SSO page; keep operator-verified before enablement.
+export const GARMIN_SERVICE_URL = 'https://mobile.integration.garmin.com/gcm/android';
 export const garminProfileUrl = () => `${api}/userprofile-service/userprofile`;
 export function garminSummaryUrl(displayName: string, day: string): string {
   if (!isGarminDisplayName(displayName) || !isGarminDay(day)) throw new RangeError('Invalid Garmin summary');

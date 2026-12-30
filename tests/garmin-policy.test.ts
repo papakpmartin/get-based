@@ -106,8 +106,8 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
   });
   it('dispatches login and permits local cancellation even after disabling', async () => {
     const login = { garmin_credentials: { email: 'a@example.test', password: 'synthetic' } };
-    upstream.mockResolvedValueOnce(new Response('<form id="garmin-sign-in">', {
-      headers: { 'content-type': 'text/html', 'set-cookie': 'session=synthetic; Path=/; Secure' },
+    upstream.mockResolvedValueOnce(new Response('<title>Garmin SSO Portal</title>', {
+      headers: { 'content-type': 'text/html', 'set-cookie': 'SESSION=synthetic; Path=/; Secure' },
     })).mockResolvedValueOnce(Response.json({ responseStatus: { type: 'MFA_REQUIRED' }, customerMfaInfo: { mfaLastMethodUsed: 'sms' } }));
     const response = await send(login);
     expect(response.status).toBe(202);

@@ -13,13 +13,13 @@ const config = readGarminConfig(env)!;
 const credentials = { garmin_credentials: { email: '  unit@example.test ', password: ' pass word ' } };
 const bearer = { access_token: 'synthetic-access', token_type: 'Bearer', expires_in: 3600 };
 const pair = 'oauth_token=key&oauth_token_secret=secret&mfa_token=m%2B1';
-const marker = '<form id="garmin-sign-in">';
+const marker = '<title>Garmin SSO Portal</title>';
 const success = () => Response.json({ responseStatus: { type: 'SUCCESSFUL' }, serviceTicketId: 'ticket+1' });
 const required = (method = 'sms') => Response.json({ responseStatus: { type: 'MFA_REQUIRED' },
-  customerMfaInfo: { mfaLastMethodUsed: method } }, { headers: { 'set-cookie': 'session=rotated; Path=/; Secure' } });
+  customerMfaInfo: { mfaLastMethodUsed: method } }, { headers: { 'set-cookie': 'SESSION=rotated; Path=/; Secure' } });
 const page = () => {
   const headers = new Headers({ 'content-type': 'text/html; charset=utf-8' });
-  for (const cookie of ['session=first; Path=/; Secure; HttpOnly', 'second=yes; Path=/mobile/api; Secure',
+  for (const cookie of ['SESSION=first; Path=/; Secure; HttpOnly', 'second=yes; Path=/mobile/api; Secure',
     'old=no; Path=/; Expires=Wed, 01 Jan 2020 00:00:00 GMT', 'other=no; Path=/other']) headers.append('Set-Cookie', cookie);
   return new Response(marker, { headers });
 };
@@ -62,7 +62,7 @@ it('rejects incomplete, unpinned or placeholder configuration', () => {
       expect(readGarminConfig({ ...env, [key]: value })).toBeNull();
     }
   }
-  for (const url of ['http://sso.garmin.com/sso/getbased', 'https://other.test/', GARMIN_SERVICE_URL + '/']) {
+  for (const url of ['http://mobile.integration.garmin.com/gcm/android', 'https://other.test/', GARMIN_SERVICE_URL + '/']) {
     expect(readGarminConfig({ ...env, GARMIN_SERVICE_URL: url })).toBeNull();
   }
 });
@@ -112,20 +112,20 @@ it.each([false, true])('completes a signed ticket with scoped cookies (MFA: %s)'
   const calls = upstream.mock.calls;
   expect(calls).toHaveLength(mfa ? 5 : 4);
   expect(calls[0]![0]).toBe('https://sso.garmin.com/mobile/sso/en/sign-in?clientId=client');
-  expect(calls[1]![1]?.headers?.Cookie).toBe('second=yes; session=first');
+  expect(calls[1]![1]?.headers?.Cookie).toBe('second=yes; SESSION=first');
   expect(JSON.parse(String(calls[1]![1]?.body))).toEqual({ username: 'unit@example.test', password: ' pass word ', rememberMe: false });
   if (mfa) {
     expect(calls[2]![0]).toContain('/mobile/api/mfa/verifyCode?clientId=client&locale=en-US&service=');
-    expect(calls[2]![1]?.headers?.Cookie).toBe('second=yes; session=rotated');
+    expect(calls[2]![1]?.headers?.Cookie).toBe('second=yes; SESSION=rotated');
     expect(JSON.parse(String(calls[2]![1]?.body))).toMatchObject({ mfaMethod: 'sms', mfaVerificationCode: '000123' });
     expect((await verify(handle)).status).toBe(410);
   }
   // Independently specified RFC 5849 normalized parameters for both wire requests.
   const common = 'oauth_consumer_key=consumer&oauth_nonce=nonce&oauth_signature_method=HMAC-SHA1&oauth_timestamp=1700000000';
-  const query = 'accepts-mfa-tokens=true&login-url=https%3A%2F%2Fsso.garmin.com%2Fsso%2Fgetbased';
+  const query = 'accepts-mfa-tokens=true&login-url=https%3A%2F%2Fmobile.integration.garmin.com%2Fgcm%2Fandroid';
   const pre = 'https://connectapi.garmin.com/oauth-service/oauth/preauthorized';
   const post = 'https://connectapi.garmin.com/oauth-service/oauth/exchange/user/2.0';
-  expect(calls.at(-2)![0]).toBe(`${pre}?ticket=ticket%2B1&login-url=https%3A%2F%2Fsso.garmin.com%2Fsso%2Fgetbased&accepts-mfa-tokens=true`);
+  expect(calls.at(-2)![0]).toBe(`${pre}?ticket=ticket%2B1&login-url=https%3A%2F%2Fmobile.integration.garmin.com%2Fgcm%2Fandroid&accepts-mfa-tokens=true`);
   expect(calls.at(-1)![0]).toBe(post);
   expect(calls.at(-1)![1]?.body).toBe('audience=a%2Bb&mfa_token=m%2B1');
   for (const [index, method, url, normalized, key] of [
@@ -160,7 +160,7 @@ it('continues after a retryable rejection, but consumes a challenge if the sessi
   expect((await verify(first)).status).toBe(200);
   const second = await start();
   queue(Response.json({ responseStatus: { type: 'INVALID_CODE' }, retryable: true }, {
-    headers: { 'set-cookie': 'session=deleted; Path=/; Max-Age=0' },
+    headers: { 'set-cookie': 'SESSION=deleted; Path=/; Max-Age=0' },
   }));
   expect((await verify(second)).status).toBe(410);
   expect((await verify(second)).status).toBe(410);

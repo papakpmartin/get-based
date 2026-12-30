@@ -147,9 +147,9 @@ function drop(handle: string) {
   state.controller.abort();
 }
 
-// Candidate fixture marker: a tracking or locale cookie alone does not establish SSO state.
+// Observed 2026-12-29: the SSO response sets SESSION (plus tracking/Cloudflare cookies).
 function hasSession(jar: CookieJar, url: string): boolean {
-  return jar.getCookiesSync(url).some(cookie => cookie.key === 'session' && !!cookie.value);
+  return jar.getCookiesSync(url).some(cookie => cookie.key === 'SESSION' && !!cookie.value);
 }
 
 async function submit(url: string, body: Record<string, unknown>, signal: AbortSignal, jar: CookieJar) {
@@ -165,7 +165,7 @@ async function login(config: GarminConfig, email: string, password: string, sign
   const jar = new CookieJar();
   const urls = garminSsoUrls(config.clientId, config.service);
   const page = await garminStep(urls.signIn, { method: 'GET' }, signal, 'text/html', jar);
-  if (!page?.includes('<form id="garmin-sign-in">')) throw new GarminFailure(422, 'unsupported-challenge');
+  if (!page?.includes('<title>Garmin SSO Portal</title>')) throw new GarminFailure(422, 'unsupported-challenge');
   const { type, result } = await submit(urls.login, { username: email, password, rememberMe: false }, signal, jar);
   if (type === 'INVALID_CREDENTIALS') throw new GarminFailure(401, 'invalid-credentials');
   if (type === 'SUCCESSFUL') return completeTicket(config, jar, signal, result.serviceTicketId);
