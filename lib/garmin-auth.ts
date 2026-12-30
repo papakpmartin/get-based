@@ -55,25 +55,46 @@ function retrySeconds(value: string | null): string | undefined {
 
 const json = 'application/json';
 const form = 'application/x-www-form-urlencoded';
+// Diagnostic trail for server logs only: step names, statuses and Garmin response
+// type codes. Never log tokens, cookies, emails or provider messages. Silent unless
+// GARMIN_DEBUG=true so the privacy contract test keeps console output at zero.
+function logStep(step: string, data: Record<string, unknown> = {}) {
+  if (process.env.GARMIN_DEBUG !== 'true') return;
+  try { console.log('[garmin]', step, JSON.stringify(data)); } catch { /* logging is best-effort */ }
+}
 export async function garminStep(url: string, options: ProxyRequestOptions, signal: AbortSignal,
-  mime: string, jar?: CookieJar, allowEmpty = false): Promise<string | null> {
+  mime: string, jar?: CookieJar, allowEmpty = false, label = 'step'): Promise<string | null> {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
   deadline.throwIfAborted();
   const cookie = jar?.getCookieStringSync(url);
   const headers = { Accept: mime, ...options.headers, ...(cookie ? { Cookie: cookie } : {}) };
-  const response = await fetchWithValidatedRedirects(url, { ...options, headers }, {
-    signal: deadline, maxRedirects: 0, validateUrl: candidate => candidate === url,
-  });
+  let response: Response;
+  try {
+    response = await fetchWithValidatedRedirects(url, { ...options, headers }, {
+      signal: deadline, maxRedirects: 0, validateUrl: candidate => candidate === url,
+    });
+  } catch (error) {
+    logStep(`${label}-fetch-error`, { message: error instanceof Error ? error.message.slice(0, 160) : 'unknown' });
+    throw error;
+  }
   try {
     const { status } = response;
     const retry = retrySeconds(response.headers.get('retry-after'));
-    if (status === 429) throw new GarminFailure(status, 'rate-limited', retry);
-    if (status >= 500) throw new GarminFailure(status, 'upstream-failure', status === 503 ? retry : undefined);
+    const contentType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (status === 429) { logStep(label, { status, retry }); throw new GarminFailure(status, 'rate-limited', retry); }
+    if (status >= 500) { logStep(label, { status }); throw new GarminFailure(status, 'upstream-failure', status === 503 ? retry : undefined); }
     if (!jar && (status === 401 || status === 403)) {
+      logStep(label, { status });
       throw new GarminFailure(status, status === 401 ? 'unauthorized' : 'forbidden');
     }
     if (status === 204 && allowEmpty) return null;
-    if (status !== 200 || response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== mime) {
+    if (status !== 200 || contentType !== mime) {
+      let responseType: unknown = null;
+      try {
+        const parsed: unknown = JSON.parse(await response.text());
+        if (record(parsed) && record(parsed.responseStatus)) responseType = parsed.responseStatus.type;
+      } catch { /* body is not JSON; status and content type are enough */ }
+      logStep(label, { status, contentType, responseType });
       if (!jar) throw new GarminFailure(502, status >= 400 ? 'permanent-failure' : 'contract-failure');
       throw new GarminFailure();
     }
@@ -114,19 +135,22 @@ async function completeTicket(config: GarminConfig, jar: CookieJar, signal: Abor
   const preauth = garminPreauthUrl(ticket, config.service);
   const params = new URLSearchParams(await garminStep(preauth, {
     method: 'GET', headers: { Authorization: signGarminRequest(config.consumer, 'GET', preauth) },
-  }, signal, form, jar) ?? '');
+  }, signal, form, jar, false, 'preauth') ?? '');
   const key = params.get('oauth_token');
   const secret = params.get('oauth_token_secret');
   const mfa = params.get('mfa_token');
   if (params.size !== new Set(params.keys()).size || !isGarminToken(key) || !isGarminToken(secret)
       || (mfa !== null && !isGarminToken(mfa)) || params.has('error')) throw new GarminFailure();
+  logStep('preauth-ok', { hasToken: !!key, hasSecret: !!secret, hasMfa: !!mfa });
   const fields = new URLSearchParams({ audience: config.audience });
   if (mfa) fields.set('mfa_token', mfa);
   const url = garminExchangeUrl();
   const authorization = signGarminRequest(config.consumer, 'POST', url, fields, { key, secret });
-  const { access_token, token_type, expires_in } = garminObject(await garminStep(url, {
+  const exchanged = garminObject(await garminStep(url, {
     method: 'POST', body: fields.toString(), headers: { 'Content-Type': form, Authorization: authorization },
-  }, signal, json, jar));
+  }, signal, json, jar, false, 'exchange'));
+  logStep('exchange-ok', { keys: Object.keys(exchanged).sort() });
+  const { access_token, token_type, expires_in } = exchanged;
   if (!isGarminToken(access_token) || token_type !== 'Bearer' || typeof expires_in !== 'number'
       || !Number.isSafeInteger(expires_in) || expires_in <= 0 || Date.now() + expires_in * 1000 > 8.64e15) {
     throw new GarminFailure();
@@ -152,21 +176,22 @@ function hasSession(jar: CookieJar, url: string): boolean {
   return jar.getCookiesSync(url).some(cookie => cookie.key === 'SESSION' && !!cookie.value);
 }
 
-async function submit(url: string, body: Record<string, unknown>, signal: AbortSignal, jar: CookieJar) {
-  if (!hasSession(jar, url)) throw new GarminFailure();
+async function submit(url: string, body: Record<string, unknown>, signal: AbortSignal, jar: CookieJar, label: string) {
+  if (!hasSession(jar, url)) { logStep(label, { hasSession: false }); throw new GarminFailure(); }
   const result = garminObject(await garminStep(url, {
     method: 'POST', headers: { 'Content-Type': json }, body: JSON.stringify(body),
-  }, signal, json, jar));
+  }, signal, json, jar, false, label));
   if (!record(result.responseStatus) || typeof result.responseStatus.type !== 'string') throw new GarminFailure();
+  logStep(label, { responseType: result.responseStatus.type });
   return { type: result.responseStatus.type, result };
 }
 
 async function login(config: GarminConfig, email: string, password: string, signal: AbortSignal): Promise<GarminAuthResult> {
   const jar = new CookieJar();
   const urls = garminSsoUrls(config.clientId, config.service);
-  const page = await garminStep(urls.signIn, { method: 'GET' }, signal, 'text/html', jar);
+  const page = await garminStep(urls.signIn, { method: 'GET' }, signal, 'text/html', jar, false, 'sign-in');
   if (!page?.includes('<title>Garmin SSO Portal</title>')) throw new GarminFailure(422, 'unsupported-challenge');
-  const { type, result } = await submit(urls.login, { username: email, password, rememberMe: false }, signal, jar);
+  const { type, result } = await submit(urls.login, { username: email, password, rememberMe: false }, signal, jar, 'login');
   if (type === 'INVALID_CREDENTIALS') throw new GarminFailure(401, 'invalid-credentials');
   if (type === 'SUCCESSFUL') return completeTicket(config, jar, signal, result.serviceTicketId);
   if (type !== 'MFA_REQUIRED') throw new GarminFailure(422, 'unsupported-challenge');
@@ -196,7 +221,7 @@ async function verify(config: GarminConfig, handle: string, code: string, signal
     state.attempts++;
     const { type, result } = await submit(state.verify, {
       mfaMethod: state.method, mfaVerificationCode: code, rememberMyBrowser: false, reconsentList: [], mfaSetup: false,
-    }, active, state.jar);
+    }, active, state.jar, 'mfa-verify');
     if (type === 'INVALID_CODE' && result.retryable === true) {
       retry = state.attempts < 3 && hasSession(state.jar, state.verify);
       throw retry ? new GarminFailure(422, 'invalid-code') : new GarminFailure(410, 'expired');
