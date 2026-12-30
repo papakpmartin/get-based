@@ -90,7 +90,9 @@ server is still a separate recipient of whatever is sent to it.
 until Garmin authorizes the SSO and data contract, sanitized device fixtures
 confirm daily steps (including dates, measured zero and missing days), and a
 human accepts the deployment and sign-in flows. No metrics are published.
-Environment variables alone cannot enable Garmin.
+Environment variables alone cannot enable Garmin. The candidate `summary-v1`
+contract advertises steps only. A daily HTTP 204 is unresolved: the current
+chunk stays pending and neither the cursor nor profile freshness advances.
 
 - **Deployment:** after building, run `node server/compat-proxy-server.js` as
   one persistent process behind your HTTPS reverse proxy at same-origin
@@ -108,12 +110,20 @@ Environment variables alone cannot enable Garmin.
   MFA code sent to Garmin for SSO, plus tokens and profile/daily responses.
   Disable payload logging throughout. getbased does not save the password or
   code. Challenge cookies live in relay memory for at most ten minutes; restart
-  clears them. Token expiry requires signing in again.
+   clears them. Only email and SMS code challenges are supported. Token expiry
+   requires signing in again.
 - **Storage:** the browser encrypts the access token, expiry, account binding
   and daily history with a device key. Raw rows stay out of backups. Derived
   summaries follow optional sync and AI context settings. Disconnect is local,
-  not Garmin revocation. Keeping history retains the account binding; delete
-  the data before switching accounts.
+   not Garmin revocation. Keeping history retains the account binding. Settings
+   still offers local removal after a keep-data disconnect or a failed reconnect
+   with expired credentials. Remove the data before switching accounts.
+   A disconnect confirmation applies to the connection shown when it opened.
+ - **Import and repair:** a backfill resumes any pending dates, then fills the
+   uncovered part of the requested window. If publishing the profile summary
+   fails after all dates are fetched, the next update repairs it from local data.
+   Permanent HTTP failures and invalid response contracts stop the import
+   without an automatic retry.
 - **Limits:** the browser serializes Garmin requests across tabs per origin,
   starting at most one per second. A 90-day pass needs 91 reads including the
   profile. Relay limits are shared (default 300 requests per 60 seconds).

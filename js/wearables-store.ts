@@ -348,7 +348,7 @@ export async function upsertDailyBatch(profileId: string, rows: readonly (Stored
     request.onsuccess = () => {
       const rawVersion = request.result?.v;
       const version = Number.isSafeInteger(rawVersion) ? rawVersion as number : 0;
-      if (version !== versionGuard.expectedVersion) return;
+      if (version !== versionGuard.expectedVersion || versionGuard.canCommit?.() === false) return;
       putRows();
       written = true;
     };
@@ -464,7 +464,7 @@ export async function replaceWearableBackupRows(profileId: string, sources: read
 
 // Inclusive range query for ONE source. ISO dates; lexicographic order matches
 // chronological because format is YYYY-MM-DD.
-export async function getDailyRange(profileId: string, source: string, startDate: string, endDate: string) {
+export async function getDailyRange(profileId: string, source: string, startDate: string, endDate: string, { requireReadable = false } = {}) {
   const db = await openWearablesDB(profileId);
   const raws = await readDailyRange(db, source, startDate, endDate);
   // Upgrade legacy restricted-provider rows before returning their plaintext
@@ -481,6 +481,7 @@ export async function getDailyRange(profileId: string, source: string, startDate
     );
   }
   const decrypted = await Promise.all(raws.map(r => _decryptRowIfWrapped(profileId, r)));
+  if (requireReadable && decrypted.includes(null)) throw new Error('Wearable range contains unreadable rows.');
   return decrypted.filter(r => r !== null);
 }
 
@@ -561,7 +562,7 @@ export async function setMetaVersioned(profileId: string, key: string, value: un
 }
 
 export async function updateMetaVersioned(profileId: string, versionKey: string, expectedVersion: number | null,
-  writes: Record<string, unknown>, deletes: readonly string[] = [], bump = false) {
+  writes: Record<string, unknown>, deletes: readonly string[] = [], bump = false, canCommit?: () => boolean) {
   const db = await openWearablesDB(profileId);
   const tx = db.transaction(STORE_META, 'readwrite');
   const done = txPromise(tx);
@@ -572,7 +573,7 @@ export async function updateMetaVersioned(profileId: string, versionKey: string,
   request.onsuccess = () => {
     const rawVersion = request.result?.v;
     version = Number.isSafeInteger(rawVersion) ? rawVersion as number : 0;
-    if (expectedVersion !== null && version !== expectedVersion) return;
+    if ((expectedVersion !== null && version !== expectedVersion) || canCommit?.() === false) return;
     if (bump) store.put({ k: versionKey, v: ++version, updatedAt: Date.now() });
     for (const key of deletes) store.delete(key);
     for (const [k, v] of Object.entries(writes)) store.put({ k, v, updatedAt: Date.now() });
@@ -595,11 +596,13 @@ export async function bumpMetaVersionAndDelete(profileId: string, key: string, v
   const tx = db.transaction(source ? [STORE_META, STORE_DAILY] : STORE_META, 'readwrite');
   const done = txPromise(tx);
   const store = tx.objectStore(STORE_META);
-  let version = 1;
+  let version: number | undefined;
   const request: IDBRequest<{ v?: unknown } | undefined> = store.get(versionKey);
   request.onsuccess = () => {
     const rawVersion = request.result?.v;
-    version = (Number.isSafeInteger(rawVersion) ? rawVersion as number : 0) + 1;
+    const current = Number.isSafeInteger(rawVersion) ? rawVersion as number : 0;
+    if ((options.expectedVersion !== undefined && current !== options.expectedVersion) || options.canCommit?.() === false) return;
+    version = current + 1;
     store.put({ k: versionKey, v: version, updatedAt: Date.now() });
     store.delete(key);
     for (const metaKey of options.metaKeys || []) store.delete(metaKey);

@@ -55,17 +55,25 @@ export async function handleGarminRelay(payload: Record<string, unknown>, req: P
     const request = validateGarminDataRequest(payload);
     if (!request.ok) throw new GarminFailure(400, 'invalid-input');
     const { url, headers, day } = request;
-    const text = await garminStep(url, { method: 'GET', headers }, req.signal, 'application/json', undefined, !!day);
+    const text = await garminStep(url, { method: 'GET', headers }, req.signal, 'application/json', undefined, !!day).catch((error: unknown) => {
+      if (error instanceof GarminFailure) throw error;
+      if (error instanceof Error && 'code' in error && typeof error.code === 'string' && /^PROXY_(REDIRECT_|RESPONSE_TOO_LARGE)/.test(error.code)) {
+        throw new GarminFailure(502, 'contract-failure');
+      }
+      throw error;
+    });
     if (text === null) return new Response(null, { status: 204, headers: proxyCorsHeaders(req) });
-    const data = garminObject(text);
+    let data: Record<string, unknown>;
+    try { data = garminObject(text); }
+    catch { throw new GarminFailure(502, 'contract-failure'); }
     if (day === null) {
       const { profileId, displayName } = data;
-      if (!isGarminProfileId(profileId) || !isGarminDisplayName(displayName)) throw new GarminFailure();
+      if (!isGarminProfileId(profileId) || !isGarminDisplayName(displayName)) throw new GarminFailure(502, 'contract-failure');
       return proxyJsonResponse(req, 200, { profileId, displayName });
     }
     const { calendarDate, totalSteps } = data;
     if (calendarDate !== day || typeof totalSteps !== 'number' || !Number.isSafeInteger(totalSteps)
-        || totalSteps < 0 || totalSteps > 200_000) throw new GarminFailure();
+        || totalSteps < 0 || totalSteps > 200_000) throw new GarminFailure(502, 'contract-failure');
     return proxyJsonResponse(req, 200, { calendarDate, totalSteps });
   } catch (error) { return garminFailureResponse(req, error); }
 }

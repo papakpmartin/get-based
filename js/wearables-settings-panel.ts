@@ -19,7 +19,7 @@ import {
 } from './wearable-adapters.js';
 import { SELF_HOSTED_WEARABLE_MESSAGE, isOfficialGetbasedHost } from './url-safety.js';
 import { buildWearablesSettingsSnapshot } from './wearables-settings-view.js';
-import { mountWearablesSettings, getWearablesSettingsView } from './wearables-settings-component.js';
+import { disposeWearablesSettings, mountWearablesSettings, getWearablesSettingsView } from './wearables-settings-component.js';
 import { requestHostedWearableRelayConsent, withdrawHostedWearableRelayConsent } from './wearables-settings-groups.js';
 import {
   beginConnectOAuth,
@@ -32,7 +32,7 @@ import {
   loadWearableRuntimeConfig,
 } from './wearables-connect.js';
 import { syncWearableSummary } from './wearables-summary.js';
-import { getActiveProfileId } from './profile.js';
+import { getActiveProfileId, isActiveProfileDataOwner } from './profile.js';
 import { getDailyRange } from './wearables-store.js';
 import { deleteAllManualMetrics, refreshManualSummary } from './wearables-manual.js';
 import { MANUAL_HISTORY_END, MANUAL_HISTORY_START } from './manual-reading-fields.js';
@@ -86,12 +86,14 @@ function handleWearableSettingsClick(event: Event) {
   }
 
   const currentView = getWearablesSettingsView();
-  if (currentView && currentView.profileId !== getActiveProfileId()) { event.preventDefault(); hydrateWearablesSettingsPanel(); return; }
+  if (currentView && (currentView.profileId !== getActiveProfileId() || !isActiveProfileDataOwner(currentView.profileId, state.importedData))) {
+    event.preventDefault(); hydrateWearablesSettingsPanel(); return;
+  }
   const adapterId = actionEl.dataset.wearableSettingsAdapter || '';
   switch (action) {
     case 'connect':
       event.preventDefault();
-      handleWearableConnect(adapterId);
+      handleWearableConnect(adapterId, actionEl);
       break;
     case 'pick-apple-health-file':
       event.preventDefault();
@@ -200,13 +202,16 @@ async function changeWearableStripHidden(hidden: boolean, isCurrent: () => boole
 export function renderWearablesSettingsSection(): string { return '<div data-wearables-view-host></div>'; }
 export function hydrateWearablesSettingsPanel(): void {
   const section = document.getElementById('wearables-section');
-  if (section) mountWearablesSettings(section, buildWearablesSettingsSnapshot(getActiveProfileId(), isWearableStripHidden()));
+  const profile = getActiveProfileId();
+  if (!isActiveProfileDataOwner(profile, state.importedData)) { disposeWearablesSettings(); return; }
+  if (section) mountWearablesSettings(section, buildWearablesSettingsSnapshot(profile, isWearableStripHidden()));
 }
 function captureWearablesOperation() {
   const profileId = getActiveProfileId();
   const profileData = state.importedData;
   const view = getWearablesSettingsView();
-  const profileCurrent = () => getActiveProfileId() === profileId && state.importedData === profileData;
+  const owned = isActiveProfileDataOwner(profileId, profileData);
+  const profileCurrent = () => owned && getActiveProfileId() === profileId && isActiveProfileDataOwner(profileId, profileData);
   const viewCurrent = () => profileCurrent() && !!view?.isCurrent() && view.profileId === profileId;
   return { profileId, profileCurrent, viewCurrent, view };
 }
@@ -365,7 +370,7 @@ function garminMessage(error: unknown, fallback: string) {
   return message + resume + retry;
 }
 
-async function connectGarmin(operation: SettingsOperation) {
+async function connectGarmin(operation: SettingsOperation, invoker?: HTMLElement) {
   const { view, viewCurrent } = operation;
   if (!view || !viewCurrent()) return;
   const release = beginWearablesAction(operation, 'garmin');
@@ -439,10 +444,16 @@ async function connectGarmin(operation: SettingsOperation) {
     view.disposed.removeEventListener('abort', cancel);
     cancel();
     release();
+    if (viewCurrent()) {
+      const row = document.querySelector<HTMLElement>('#wearables-section [data-adapter="garmin"]');
+      const target = invoker && row?.contains(invoker) && !invoker.matches(':disabled') ? invoker
+        : row?.querySelector<HTMLElement>('[data-wearable-settings-action="connect"]:enabled') ?? row?.querySelector('summary');
+      target?.focus();
+    }
   }
 }
 
-async function handleWearableConnect(adapterId: string) {
+async function handleWearableConnect(adapterId: string, invoker?: HTMLElement) {
   const operation = captureWearablesOperation();
   try {
     const initiatingProfileId = operation.profileId;
@@ -450,7 +461,7 @@ async function handleWearableConnect(adapterId: string) {
     if (!operation.profileCurrent()) return;
     const adapter = adapterById(adapterId);
     if (!adapter) throw new Error('Unknown wearable provider.');
-    if (adapter.authType === 'credentials') return await connectGarmin(operation);
+    if (adapter.authType === 'credentials') return await connectGarmin(operation, invoker);
     if (isWearableRelayUnavailable(adapter)) {
       showNotification?.(SELF_HOSTED_WEARABLE_MESSAGE, 'info', 7000);
       return;
@@ -603,6 +614,8 @@ async function handleWearableBackfill(adapterId: string) {
 async function handleWearableDisconnect(adapterId: string) {
   const operation = captureWearablesOperation();
   const garmin = adapterId === 'garmin';
+  const expectedGeneration = operation.view?.garminGeneration;
+  if (garmin && (!expectedGeneration || !Number.isSafeInteger(expectedGeneration))) return;
   const current = garmin ? operation.viewCurrent : operation.profileCurrent;
   if (!current()) return;
   // Local deletion can interrupt a pending Garmin sign-in or range read.
@@ -616,7 +629,8 @@ async function handleWearableDisconnect(adapterId: string) {
       const profileId = operation.profileId;
       try {
         if (garmin) operation.view?.setGarminProgress('Removing local Garmin data…');
-        await disconnectWearable(adapterId, { deleteData: true });
+        await disconnectWearable(adapterId, garmin && expectedGeneration
+          ? { deleteData: true, expectedProfileId: profileId, expectedGeneration } : { deleteData: true });
         if (garmin) {
           if (!current()) return;
           operation.view?.setGarminProgress(null);

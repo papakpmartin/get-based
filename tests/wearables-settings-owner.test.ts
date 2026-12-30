@@ -6,7 +6,7 @@ const ports=vi.hoisted(()=>({
   confirm:vi.fn(),config:vi.fn(),range:vi.fn(),deleteManual:vi.fn(),manualSummary:vi.fn(),disconnect:vi.fn(),sync:vi.fn(),backfill:vi.fn(),summary:vi.fn(),oauth:vi.fn(),navigate:vi.fn(),notify:vi.fn(),withdraw:vi.fn(),
 }));
 vi.mock('../js/state.js',()=>({state:ports.state}));
-vi.mock('../js/profile.js',()=>({getActiveProfileId:()=>ports.profileId}));
+vi.mock('../js/profile.js',()=>({getActiveProfileId:()=>ports.profileId,isActiveProfileDataOwner:(id:string,data:unknown)=>id===ports.profileId&&data===ports.state.importedData}));
 vi.mock('../js/utils.js',()=>({showNotification:ports.notify,showConfirmDialog:ports.confirm}));
 vi.mock('../js/url-safety.js',()=>({SELF_HOSTED_WEARABLE_MESSAGE:'Self-host only',isOfficialGetbasedHost:()=>false}));
 vi.mock('../js/wearable-adapters.js',()=>({adapterById:(id:string)=>({id,displayName:id,authType:id==='garmin'?'credentials':'oauth2'}),visibleAdapters:()=>[],getOAuthClientId:()=>'',isOAuthAdapterConfigured:()=>true,isWearableAdapterAvailable:()=>true,isWearableRelayUnavailable:()=>false}));

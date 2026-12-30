@@ -74,6 +74,7 @@ export async function garminStep(url: string, options: ProxyRequestOptions, sign
     }
     if (status === 204 && allowEmpty) return null;
     if (status !== 200 || response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== mime) {
+      if (!jar) throw new GarminFailure(502, status >= 400 ? 'permanent-failure' : 'contract-failure');
       throw new GarminFailure();
     }
     if (jar) for (const entry of response.headers.getSetCookie()) jar.setCookieSync(entry, url);

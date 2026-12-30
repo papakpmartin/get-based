@@ -38,7 +38,8 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 const codes: readonly GarminErrorCode[] = ['invalid-input', 'invalid-credentials', 'invalid-code', 'expired',
-  'unsupported-challenge', 'in-progress', 'deployment-unavailable', 'SELF_HOST_ONLY_PROVIDER', 'forbidden', 'unauthorized'];
+  'unsupported-challenge', 'in-progress', 'deployment-unavailable', 'SELF_HOST_ONLY_PROVIDER', 'forbidden', 'unauthorized',
+  'contract-failure', 'permanent-failure'];
 const nextKey = 'garmin-next:v1', cooldownKey = 'garmin-cooldown:v1';
 export type GarminSubmission = { garmin_credentials: { email: string; password: string } }
   | { garmin_mfa: { challenge: string; code: string } };
@@ -172,7 +173,8 @@ export async function fetchGarminDailyRange(context: GarminRange, start: string,
   for (let i = 0; i < count; i++) {
     const day = shiftGarminDay(start, i);
     const data = await read(garminSummaryUrl(displayName, day), context);
-    if (data !== null) chunk.push(parseGarminDaily(day, data));
+    // A bodyless 204 is unresolved until Garmin confirms missing-day semantics.
+    chunk.push(parseGarminDaily(day, data));
     if ((i + 1) % 7 === 0 || day === end) {
       context.check();
       await context.commit(chunk, day);

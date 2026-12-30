@@ -20,9 +20,11 @@ export interface WearablesStoreCryptoDeps {
   isEncryptedObject: (value: unknown) => EncryptedEnvelopeCheck;
   decryptObject: (value: unknown) => Promise<Record<string, unknown> | null>;
 }
-export interface WearableVersionGuard { versionKey: string; expectedVersion: number }
+export interface WearableVersionGuard { versionKey: string; expectedVersion: number; canCommit?: () => boolean }
 export interface WearableDeleteOptions {
   source?: string | null;
   metaKeys?: string[];
   metaWrites?: Record<string, unknown>;
+  expectedVersion?: number | undefined;
+  canCommit?: () => boolean;
 }

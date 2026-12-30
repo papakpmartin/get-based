@@ -8,6 +8,8 @@ import { fetchWithPinnedProxyDns } from '../lib/proxy-network.js';
 import { validateGarminDataRequest } from '../lib/proxy-policy.js';
 import { enforceProxyRateLimit } from '../lib/proxy-rate-limit.js';
 import { GARMIN_SERVICE_URL, garminProfileUrl, garminSummaryUrl } from '../shared/garmin-contract.js';
+import { applyGarminConfigured } from '../js/wearable-adapters.js';
+import { fetchGarminDailyRange } from '../js/wearables-garmin.js';
 
 const gate = vi.hoisted(() => ({ reviewed: true }));
 vi.mock('../shared/garmin-contract.js', async original => {
@@ -56,7 +58,7 @@ beforeEach(() => {
   upstream.mockReset();
   limiter.mockReset().mockResolvedValue({ limited: false, retryAfterSeconds: 0, scope: 'instance' });
 });
-afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])('$name Garmin boundary', ({ send }) => {
   it('requires source approval and operator config; publishes only a boolean', async () => {
@@ -176,8 +178,31 @@ it('rejects invalid data, incomplete identity, streams, redirects and oversized 
       Response.redirect(profile.url)]],
   ] as const) for (const response of responses) {
     upstream.mockResolvedValueOnce(response);
-    expect((await prod(request)).status).toBe(502);
+    const result = await prod(request);
+    expect(result.status).toBe(502);
+    expect(await result.json()).toEqual({ code: 'contract-failure', error: 'contract-failure' });
   }
+});
+
+it.each([
+  ['404', () => new Response('private response', { status: 404 }), 'permanent-failure'],
+  ['wrong MIME', () => new Response('{}'), 'contract-failure'],
+  ['invalid JSON', () => new Response('{', { headers: { 'content-type': 'application/json' } }), 'contract-failure'],
+  ['wrong date', () => Response.json({ calendarDate: '2024-02-28', totalSteps: 42 }), 'contract-failure'],
+] as const)('does not retry a daily %s through the actual relay', async (_name, badResponse, code) => {
+  vi.useRealTimers(); vi.useFakeTimers({ now: new Date('2026-12-01T00:00:00Z') });
+  localStorage.clear(); applyGarminConfigured(true);
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => prod(JSON.parse(String(init?.body)))));
+  upstream.mockResolvedValueOnce(Response.json({ profileId: 7, displayName: 'A_b-1' }))
+    .mockResolvedValueOnce(badResponse()).mockResolvedValueOnce(Response.json({ calendarDate: day, totalSteps: 42 }));
+  const context = { signal: new AbortController().signal, retries: 3, token: async () => 'synthetic', check: () => {},
+    accountId: 7, commit: vi.fn(async () => {}) };
+  const result = expect(fetchGarminDailyRange(context, day, day)).rejects.toMatchObject({ code });
+  await vi.advanceTimersByTimeAsync(10_000);
+  await result;
+  expect(upstream.mock.calls.filter(([url]) => url === summary.url)).toHaveLength(1);
+  expect(context.commit).not.toHaveBeenCalled();
+  expect(context.retries).toBe(3);
 });
 
 it('blocks generic redirects into reserved services on production and dev', async () => {

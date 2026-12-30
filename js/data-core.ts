@@ -274,7 +274,7 @@ export function createDataCore(ports: DataCorePorts) {
       // Storage has committed. Adoption and hooks cannot turn it into a failed save.
       try {
         const live = ports.state.currentProfile === profileId ? ports.state.importedData : null;
-        if (live && (options.activeSave || base)) {
+        if (live && (options.activeSave || base) && options.canAdopt?.(live) !== false) {
           // A reload may install another object for this same profile while
           // the save awaits storage. Its own origin distinguishes a stale
           // loaded value from a new unsaved edit; this save's intent belongs

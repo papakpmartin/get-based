@@ -15,7 +15,11 @@ import { connectionHasCredentials, getConnection, getConnections, listConnectedS
 import { showNotification } from './utils.js';
 import { state } from './state.js';
 import { syncWearableSummary } from './wearables-summary.js';
-import { getActiveProfileId } from './profile.js';
+import { getActiveProfileId, isActiveProfileDataOwner } from './profile.js';
+
+export function ownsGarminProfile(profile: string, data: unknown) {
+  return profile === getActiveProfileId() && isActiveProfileDataOwner(profile, data);
+}
 
 const BACKFILL_DAYS = 90;
 
@@ -49,6 +53,7 @@ export function invalidateGarmin(profile: string, keep?: GarminAttempt) {
 
 export async function beginConnectCredentials(adapterId = 'garmin', current: () => boolean = () => true): Promise<CredentialsHandle> {
   const profile = getActiveProfileId(), data = state.importedData;
+  if (!ownsGarminProfile(profile, data)) throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
   const id = Symbol();
   starting.set(profile, id);
   attempts.get(profile)?.attempt.cancel();
@@ -57,9 +62,9 @@ export async function beginConnectCredentials(adapterId = 'garmin', current: () 
   ]);
   if (starting.get(profile) !== id) throw new GarminError('cancelled');
   starting.delete(profile);
-  if (!profile || !data || profile !== getActiveProfileId() || state.importedData !== data || !current()) throw new GarminError('cancelled');
+  if (!profile || !data || !ownsGarminProfile(profile, data) || !current()) throw new GarminError('cancelled');
   if (adapterId !== 'garmin' || !isWearableAdapterAvailable(adapterId)) throw new GarminError('deployment-unavailable');
-  const attempt = new GarminAttempt(() => getActiveProfileId() === profile && state.importedData === data
+  const attempt = new GarminAttempt(() => ownsGarminProfile(profile, data)
     && attempts.get(profile)?.attempt === attempt && current());
   const owner: GarminOwner = { profile, data, prior: null, priorGeneration: null, generation: 0, attempt, saving: false };
   attempts.set(profile, owner);
@@ -133,12 +138,12 @@ export async function finalizeCredentialsConnect(handle: CredentialsHandle) {
       const metadata = await garminMetadata(profile);
       check();
       const next = await replaceGarminVault(profile, generation, info.profileId, attempt.authorized(), check);
-      const connections = getConnections(data);
       const staged = { connectedAt: new Date().toISOString(), lastSyncAt: 0, credentialGeneration: next, hasStoredCredentials: true };
+      let saved = false;
       try {
         check();
-        connections.garmin = staged;
-        const saved = await saveImportedDataForProfile(profile, data, { canCommit: () => {
+        getConnections(data).garmin = staged;
+        saved = await saveImportedDataForProfile(profile, data, { canAdopt: live => ownsGarminProfile(profile, live), canCommit: () => {
           try { attempt.check(); return getConnection('garmin')?.credentialGeneration === next; }
           catch { return false; }
         } });
@@ -150,7 +155,11 @@ export async function finalizeCredentialsConnect(handle: CredentialsHandle) {
       } catch (error) {
         // Re-encrypt the previous snapshot at a newer fence. Never delete a newer login.
         const rollback = getConnections(data);
-        if (rollback.garmin?.credentialGeneration === next || rollback.garmin === prior) delete rollback.garmin;
+        const stagedHere = rollback.garmin?.credentialGeneration === next;
+        if (stagedHere) {
+          if (prior) rollback.garmin = prior;
+          else delete rollback.garmin;
+        }
         const restore: Record<string, unknown> = {};
         const token = prior && owner.priorGeneration === generation && old.token && old.token.expiresAt > Date.now() ? old.token : null;
         if (token) metadata.forEach((value, i) => {
@@ -159,22 +168,35 @@ export async function finalizeCredentialsConnect(handle: CredentialsHandle) {
         let fence = next;
         try {
           fence = await replaceGarminVault(profile, next, old.accountId, token, () => {}, restore);
-          if (prior && token && markLocalWearableCredential(profile, 'garmin', fence)) {
-            rollback.garmin = metadataOnlyConnection('garmin', { ...prior, credentialGeneration: fence });
-          } else clearLocalWearableCredential(profile, 'garmin', fence);
-          if (!await saveImportedDataForProfile(profile, data)) throw new GarminError('storage-failure');
+          const restored = prior && token ? metadataOnlyConnection('garmin', { ...prior, credentialGeneration: fence }) : null;
+          // Only compensate a published entry. A usable prior token also needs its
+          // new fence recorded, even if the staged save failed before publication.
+          const expected = saved ? staged : prior;
+          if (expected && (saved || restored)) {
+            const baseData = structuredClone(data)!;
+            getConnections(baseData).garmin = expected;
+            const mutation = structuredClone(baseData);
+            if (restored) getConnections(mutation).garmin = restored;
+            else delete getConnections(mutation).garmin;
+            if (!await saveImportedDataForProfile(profile, mutation, { baseData,
+              canAdopt: live => ownsGarminProfile(profile, live),
+              expectedProfileMapEntries: [{ key: 'wearableConnections', id: 'garmin', value: expected }],
+            })) throw new GarminError('storage-failure');
+          }
+          if (restored) {
+            if (!markLocalWearableCredential(profile, 'garmin', fence)) throw new GarminError('storage-failure');
+            if (rollback.garmin === prior) rollback.garmin = restored;
+          } else clearLocalWearableCredential(profile, 'garmin', fence, !!old.accountId);
         } catch {
-          delete getConnections(data).garmin;
           const cleared = await replaceGarminVault(profile, fence, old.accountId, null, () => {});
-          try { clearLocalWearableCredential(profile, 'garmin', cleared); } catch { /* durable fence wins */ }
-          await saveImportedDataForProfile(profile, data).catch(() => false);
+          try { clearLocalWearableCredential(profile, 'garmin', cleared, !!old.accountId); } catch { /* durable fence wins */ }
         }
         throw error;
       }
     });
     attempt.check();
     invalidateGarmin(profile, attempt);
-    const current = () => profile === getActiveProfileId() && data === state.importedData
+    const current = () => ownsGarminProfile(profile, data)
       && getConnection('garmin')?.credentialGeneration === version && hasLocalWearableCredential(profile, 'garmin', version);
     if (!current()) throw new GarminError('disconnected');
     showNotification?.('Connected to Garmin Connect — importing 90 days in the background.', 'info', 4000);
@@ -197,7 +219,7 @@ export function notifyGarminFailure(error: unknown) {
 // Backfill / incremental sync
 
 interface Coverage { generation: number; startDate: string; endDate: string; rows: number }
-interface Pending extends Coverage { nextDate: string }
+interface Pending extends Coverage { nextDate: string; coveredTail?: { startDate: string; rows: number } }
 interface Completed extends Coverage { at: number; daysChecked: number }
 export function garminMetadata(profile: string) {
   return Promise.all([getMeta<Pending>(profile, garminPendingKey), getMeta<Completed>(profile, garminCompletionKey),
@@ -209,7 +231,8 @@ interface GarminSyncResult {
   skipped?: never; reason?: never;
 }
 export async function runGarmin(days?: number, initialLogin = false): Promise<GarminSyncResult> {
-  const profile = getActiveProfileId(), data = state.importedData, conn = getConnection('garmin');
+  const profile = getActiveProfileId(), data = state.importedData;
+  const conn = ownsGarminProfile(profile, data) && data ? data.wearableConnections?.garmin : null;
   const generation = conn?.credentialGeneration;
   const [{ garminLifecycle, withFreshGarminToken }, { GarminError, fetchGarminDailyRange, garminToday, garminDays, shiftGarminDay }] = await Promise.all([
     import('./wearables-garmin-auth.js'), import('./wearables-garmin.js'),
@@ -220,7 +243,7 @@ export async function runGarmin(days?: number, initialLogin = false): Promise<Ga
   const controller = new AbortController();
   const { signal } = controller;
   const versionKey = wearableCredentialGenerationKey('garmin');
-  const current = () => !signal.aborted && profile === getActiveProfileId() && data === state.importedData
+  const current = () => !signal.aborted && ownsGarminProfile(profile, data)
     && getConnection('garmin')?.credentialGeneration === generation && connectionHasCredentials('garmin', getConnection('garmin'), profile);
   function check() {
     if (!current()) throw new GarminError('disconnected');
@@ -229,7 +252,7 @@ export async function runGarmin(days?: number, initialLogin = false): Promise<Ga
   }
   check();
   const save = async () => {
-    if (!await saveImportedDataForProfile(profile, data, { canCommit: current })) throw new GarminError('storage-failure');
+    if (!await saveImportedDataForProfile(profile, data, { canCommit: current, canAdopt: current })) throw new GarminError('storage-failure');
   };
   const guard = async () => {
     check();
@@ -238,7 +261,7 @@ export async function runGarmin(days?: number, initialLogin = false): Promise<Ga
   };
   const write = async (writes: Record<string, unknown>, deletes: string[] = []) => {
     check();
-    if (!(await updateMetaVersioned(profile, versionKey, generation, writes, deletes)).saved) throw new GarminError('disconnected');
+    if (!(await updateMetaVersioned(profile, versionKey, generation, writes, deletes, false, current)).saved) throw new GarminError('disconnected');
     check();
   };
   const finish = async (done: Completed) => {
@@ -248,7 +271,7 @@ export async function runGarmin(days?: number, initialLogin = false): Promise<Ga
     live.lastSyncAt = done.at;
     try { await save(); } catch (error) { live.lastSyncAt = previous; throw error; }
     check();
-    const summary = await syncWearableSummary(profile, listConnectedSources(), { force: true });
+    const summary = await syncWearableSummary(profile, listConnectedSources(), { force: true, strict: { current, save } });
     check();
     if (!summary.wrote) throw new GarminError('storage-failure');
     await write({}, [garminCompletionKey]);
@@ -274,15 +297,27 @@ export async function runGarmin(days?: number, initialLogin = false): Promise<Ga
           if (entry !== pending && (!('at' in entry) || !Number.isSafeInteger(entry.at) || entry.at <= 0
               || entry.daysChecked !== span)) throw new GarminError('storage-failure');
         }
-        if (completion) {
+        const requested = days ? shiftGarminDay(today, 1 - days) : undefined;
+        const missingPrefix = (covered: Coverage): Pending | null => requested && requested < covered.startDate
+          ? { generation, startDate: requested, nextDate: requested, endDate: today, rows: 0,
+            coveredTail: { startDate: covered.startDate, rows: covered.rows } } : null;
+        const unresolvedCompletion = completion && completion.rows !== completion.daysChecked;
+        let coverageWindow = pending;
+        if (unresolvedCompletion && !coverageWindow) {
+          coverageWindow = { generation, startDate: completion.startDate, endDate: completion.endDate, nextDate: completion.startDate, rows: 0 };
+        } else if (completion && !unresolvedCompletion) {
           await garminLifecycle(profile, () => finish(completion));
           check();
-          if (completion.endDate === today) return completion;
+          if (completion.endDate === today) {
+            coverageWindow = missingPrefix(completion);
+            if (!coverageWindow) return completion;
+          }
         }
         const overlap = shiftGarminDay(today, -6);
-        let start = pending?.startDate ?? (days || !cursor ? shiftGarminDay(today, 1 - (days ?? BACKFILL_DAYS))
+        let start = coverageWindow?.startDate ?? (days || !cursor || cursor.rows !== cursor.daysChecked ? shiftGarminDay(today, 1 - (days ?? BACKFILL_DAYS))
           : cursor.endDate < overlap ? cursor.endDate : overlap);
-        const initial = start;
+        const firstWindowStart = start;
+        const initial = requested && requested < start ? requested : start;
         let total = 0, retries = 3;
         const vault = await readGarminVault(profile);
         check();
@@ -297,48 +332,65 @@ export async function runGarmin(days?: number, initialLogin = false): Promise<Ga
           getConnection('garmin')!.needsReauth = true;
           await save();
         } };
-        let window = pending;
         for (;;) {
           const limit = shiftGarminDay(start, 89);
-          const end = window?.endDate ?? (limit < today ? limit : today);
-          let progress: Pending = window ?? { generation, startDate: start, endDate: end, nextDate: start, rows: 0 };
-          if (!isGarminDay(progress.nextDate) || progress.nextDate < start || progress.nextDate > end
+          const end = coverageWindow?.endDate ?? (limit < today ? limit : today);
+          let progress: Pending = coverageWindow ?? { generation, startDate: start, endDate: end, nextDate: start, rows: 0 };
+          const tail = progress.coveredTail;
+          if (tail && (!isGarminDay(tail.startDate) || tail.startDate <= start || tail.startDate > end
+              || !Number.isInteger(tail.rows) || tail.rows !== garminDays(tail.startDate, end))) throw new GarminError('storage-failure');
+          const fetchEnd = tail ? shiftGarminDay(tail.startDate, -1) : end;
+          if (!isGarminDay(progress.nextDate) || progress.nextDate < start || progress.nextDate > fetchEnd
               || progress.rows >= garminDays(start, progress.nextDate)
               || (garminDays(start, progress.nextDate) - 1) % 7 !== 0) throw new GarminError('storage-failure');
+          // Older pending markers counted bodyless days. Re-read their window
+          // because the stored count cannot identify which dates were unresolved.
+          if (progress.rows !== garminDays(start, progress.nextDate) - 1) progress = { ...progress, nextDate: start, rows: 0 };
           resumeDate = progress.nextDate;
-          await write({ [garminPendingKey]: progress });
+          await write({ [garminPendingKey]: progress }, unresolvedCompletion ? [garminCompletionKey] : []);
           const context: GarminRange = {
             signal, retries, check, accountId: vault.accountId ?? 0,
             token: (rejected, terminal) => withFreshGarminToken(tokenOwner, rejected, terminal),
             commit: (rows, last) => garminLifecycle(profile, async () => {
               await guard();
-              if (rows.length && !await upsertDailyBatch(profile, rows, { versionKey, expectedVersion: generation })) throw new GarminError('storage-failure');
+              if (!await upsertDailyBatch(profile, rows, { versionKey, expectedVersion: generation, canCommit: current })) {
+                check();
+                throw new GarminError('storage-failure');
+              }
               check();
               const count = progress.rows + rows.length;
-              if (last !== end) {
+              if (last !== fetchEnd) {
                 const next = { ...progress, nextDate: shiftGarminDay(last, 1), rows: count };
                 await write({ [garminPendingKey]: next });
                 progress = next;
                 resumeDate = next.nextDate;
                 return;
               }
-              total += count;
+              const rowsChecked = count + (tail?.rows ?? 0);
               if (end === today) {
-                const done = { generation, startDate: start, endDate: end, rows: count, at: Date.now(), daysChecked: garminDays(start, end) };
+                const done = { generation, startDate: start, endDate: end, rows: rowsChecked, at: Date.now(), daysChecked: garminDays(start, end) };
+                coverageWindow = requested && requested < start
+                  ? missingPrefix({ generation, startDate: firstWindowStart, endDate: today, rows: total + rowsChecked }) : null;
+                if (coverageWindow) {
+                  await write({ [garminPendingKey]: coverageWindow });
+                  total = 0; // The tail now accounts for all rows committed in this pass.
+                  return;
+                }
                 await write({ 'last-sync:garmin': done, [garminCompletionKey]: done }, [garminPendingKey]);
                 await finish(done);
               } else {
                 const nextDate = shiftGarminDay(end, 1), cap = shiftGarminDay(nextDate, 89);
-                window = { generation, startDate: nextDate, nextDate, endDate: cap < today ? cap : today, rows: 0 };
-                await write({ [garminPendingKey]: window });
+                coverageWindow = { generation, startDate: nextDate, nextDate, endDate: cap < today ? cap : today, rows: 0 };
+                await write({ [garminPendingKey]: coverageWindow });
               }
+              total += rowsChecked;
             }),
           };
-          await fetchGarminDailyRange(context, progress.nextDate, end);
+          await fetchGarminDailyRange(context, progress.nextDate, fetchEnd);
           check();
           retries = context.retries;
-          if (end === today) break;
-          start = shiftGarminDay(end, 1);
+          if (!coverageWindow) break;
+          start = coverageWindow.startDate;
         }
         return { startDate: initial, endDate: today, rows: total, daysChecked: (Date.parse(today) - Date.parse(initial)) / 86400000 + 1 };
       } finally {

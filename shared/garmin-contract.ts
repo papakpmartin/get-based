@@ -13,7 +13,7 @@ export type GarminAuthResult =
   | { kind: 'cancelled' };
 export type GarminErrorCode = 'invalid-input' | 'invalid-credentials' | 'invalid-code' | 'expired'
   | 'unsupported-challenge' | 'in-progress' | 'deployment-unavailable' | 'rate-limited'
-  | 'upstream-failure' | 'unauthorized' | 'forbidden' | 'SELF_HOST_ONLY_PROVIDER';
+  | 'upstream-failure' | 'contract-failure' | 'permanent-failure' | 'unauthorized' | 'forbidden' | 'SELF_HOST_ONLY_PROVIDER';
 
 export function isGarminDay(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;

@@ -58,7 +58,8 @@ it('keeps leading zeros and allows explicit retry only after a confirmed wrong c
 
 it('does not invent a delivery method, expires early and sends only the opaque cancellation', async () => {
   remote.mockResolvedValueOnce(mfa('unknown')).mockResolvedValueOnce(Response.json({ kind: 'cancelled' }));
-  expect(await attempt.login(email, password)).toMatchObject({ method: 'unknown' });
+  await expect(attempt.login(email, password)).rejects.toThrow('unsupported-challenge');
+  expect(attempt.signal.aborted).toBe(true);
   await vi.advanceTimersByTimeAsync(9001);
   expect(attempt.signal.aborted).toBe(true);
   await expect(attempt.mfa('0012')).rejects.toThrow('expired');

@@ -76,6 +76,7 @@ export class GarminAttempt {
           && (method === 'email' || method === 'sms' || method === 'unknown')) {
         this.#challenge = challenge;
         this.#deadline = Math.min(this.#deadline, expiresAt);
+        if (method === 'unknown') throw new GarminError('unsupported-challenge');
         this.check();
         clearTimeout(this.#timer);
         this.#timer = setTimeout(() => this.cancel(), this.#deadline - Date.now());

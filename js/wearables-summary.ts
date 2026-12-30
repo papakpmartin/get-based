@@ -83,10 +83,15 @@ async function refreshLocalMealTiming(profileId: string) {
 // Orchestrator — reads L1, computes, persists if gate trips
 // ─────────────────────────────────────────────────────────
 
-export async function syncWearableSummary(profileId: string | null | undefined, connectedSources: Readonly<Record<string, WearableConnectionSummary>> | null | undefined, { force = false } = {}) {
+interface SummaryOptions {
+  force?: boolean;
+  strict?: { current: () => boolean; save: () => Promise<void> };
+}
+export async function syncWearableSummary(profileId: string | null | undefined, connectedSources: Readonly<Record<string, WearableConnectionSummary>> | null | undefined, { force = false, strict }: SummaryOptions = {}) {
   if (!profileId || !connectedSources) return { wrote: false as const, reason: 'noop-inputs' };
   const sourceIds = Object.keys(connectedSources);
   if (sourceIds.length === 0) {
+    if (strict) return { wrote: false as const, reason: 'no-sources' };
     if (state.currentProfile !== profileId) return { wrote: false as const, reason: 'profile-changed' };
     const old = state.importedData?.wearableSummary || null;
     const hasStaleSummary = !!old && (
@@ -112,18 +117,26 @@ export async function syncWearableSummary(profileId: string | null | undefined, 
   const start = new Date(); start.setDate(start.getDate() - SUMMARY_WINDOW_DAYS);
   const startDate = isoDay(start);
 
-    const rowsBySource: Record<string, StoredWearableRow[]> = {};
+  const rowsBySource: Record<string, StoredWearableRow[]> = {};
   for (const sid of sourceIds) {
     const readStartDate = sid === 'manual' ? MANUAL_SUMMARY_START_DATE : startDate;
-    try { rowsBySource[sid] = await getDailyRange(profileId, sid, readStartDate, endDate); }
-    catch (e) { if (isDebugMode?.()) console.warn(`[wearable-summary] L1 read failed for ${sid}:`, getErrorMessage(e)); rowsBySource[sid] = []; }
+    try {
+      rowsBySource[sid] = strict
+        ? await getDailyRange(profileId, sid, readStartDate, endDate, { requireReadable: true })
+        : await getDailyRange(profileId, sid, readStartDate, endDate);
+    }
+    catch (e) {
+      if (strict) throw e;
+      if (isDebugMode?.()) console.warn(`[wearable-summary] L1 read failed for ${sid}:`, getErrorMessage(e));
+      rowsBySource[sid] = [];
+    }
   }
 
   // Profile-swap guard: cross-profile contamination guard. If the user
   // switched profiles during the IDB reads, the live `state.importedData`
   // now belongs to a DIFFERENT profile. Persisting the freshly-computed
   // summary into it would write A's metrics under B's localStorage key.
-  if (state.currentProfile !== profileId) {
+  if (state.currentProfile !== profileId || (strict && !strict.current())) {
     if (isDebugMode?.()) console.log(`[wearable-summary] aborting — profile changed mid-read (${profileId} → ${state.currentProfile})`);
     return { wrote: false as const, reason: 'profile-changed' };
   }
@@ -143,7 +156,21 @@ export async function syncWearableSummary(profileId: string | null | undefined, 
     return { wrote: false as const, reason: 'gate-not-tripped', summary: newSummary };
   }
 
-  persistWearableSummary(newSummary, gate.anomalyEvents);
+  if (strict) {
+    const data = state.importedData;
+    if (!force || !data || !strict.current()) return { wrote: false as const, reason: 'profile-changed' };
+    const previous = data.wearableSummary;
+    data.wearableSummary = newSummary;
+    try { await strict.save(); }
+    catch (error) {
+      if (data.wearableSummary === newSummary) {
+        if (previous === undefined) delete data.wearableSummary;
+        else data.wearableSummary = previous;
+      }
+      throw error;
+    }
+    if (!strict.current()) return { wrote: false as const, reason: 'profile-changed' };
+  } else persistWearableSummary(newSummary, gate.anomalyEvents);
   await refreshLocalMealTiming(profileId);
   if (isDebugMode?.()) console.log(`[wearable-summary] L2 written: ${gate.reason}`);
   return { wrote: true as const, reason: gate.reason, summary: newSummary, anomalies: gate.anomalyEvents };

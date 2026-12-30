@@ -118,13 +118,23 @@ export function markLocalWearableCredential(profileId: string, adapterId: string
   return true;
 }
 
-export function clearLocalWearableCredential(profileId: string, adapterId: string, generation: unknown) {
+export function retainedGarminGeneration(profile: string) {
+  try {
+    const version = normalizedGeneration(Number(localStorage.getItem(`${LOCAL_GENERATION_PREFIX}${profile}:garmin`)));
+    if (version && localStorage.getItem(`${LOCAL_MARKER_PREFIX}${profile}:garmin`) === `retained:${version}`) return version;
+  } catch { /* No readable local marker. */ }
+  return null;
+}
+
+export function clearLocalWearableCredential(profileId: string, adapterId: string, generation: unknown, retained = false) {
   const next = normalizedGeneration(generation);
   const generationKeyName = `${LOCAL_GENERATION_PREFIX}${profileId}:${adapterId}`;
   const rawCurrent = Number(localStorage.getItem(generationKeyName));
   const current = Number.isSafeInteger(rawCurrent) && rawCurrent >= 0 ? rawCurrent : 0;
   localStorage.setItem(generationKeyName, String(Math.max(current, next)));
-  localStorage.removeItem(`${LOCAL_MARKER_PREFIX}${profileId}:${adapterId}`);
+  const marker = `${LOCAL_MARKER_PREFIX}${profileId}:${adapterId}`;
+  if (adapterId === 'garmin' && retained) localStorage.setItem(marker, `retained:${next}`);
+  else localStorage.removeItem(marker);
 }
 
 function staleCredentialWriteError() {
@@ -213,8 +223,10 @@ export async function replaceGarminVault(profile: string, expected: number, acco
   }
   check();
   const result = await updateMetaVersioned(profile, generationKey('garmin'), expected, writes,
-    [recordKey('garmin'), garminBindingKey, ...garminSyncKeys], true);
-  if (!result.saved) throw staleCredentialWriteError();
+    [recordKey('garmin'), garminBindingKey, ...garminSyncKeys], true, () => {
+      try { check(); return true; } catch { return false; }
+    });
+  if (!result.saved) { check(); throw staleCredentialWriteError(); }
   return result.version;
 }
 

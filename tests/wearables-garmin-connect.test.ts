@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WearableProfileMutation } from '../js/wearable-persistence-types.js';
+import * as store from '../js/wearables-store.js';
+import { buildWearablesSettingsSnapshot } from '../js/wearables-settings-view.js';
 import { applyGarminConfigured, isWearableAdapterAvailable } from '../js/wearable-adapters.js';
 import { backfillWearable, beginConnectCredentials, cancelCredentialsConnect, completeConnectCredentials,
   disconnectWearable, finalizeCredentialsConnect, getConnection, listConnectedSources, loadWearableRuntimeConfig,
@@ -12,7 +14,8 @@ const fixture = vi.hoisted(() => ({ profile: '', data: {} as WearableProfileMuta
   save: vi.fn(async (_id: string, _data: WearableProfileMutation) => true), notify: vi.fn() }));
 vi.mock('../js/data.js', () => ({ saveImportedData: vi.fn(), saveImportedDataForProfile: fixture.save }));
 vi.mock('../js/state.js', () => ({ state: { get importedData() { return fixture.data; }, get currentProfile() { return fixture.profile; } } }));
-vi.mock('../js/profile.js', () => ({ getActiveProfileId: () => fixture.profile }));
+vi.mock('../js/profile.js', () => ({ getActiveProfileId: () => fixture.profile,
+  isActiveProfileDataOwner: (profile: string, data: unknown) => fixture.profile === profile && fixture.data === data }));
 vi.mock('../js/utils.js', () => ({ showNotification: fixture.notify, isDebugMode: () => false }));
 vi.mock('../shared/garmin-contract.js', async original => ({
   ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v1',
@@ -140,32 +143,33 @@ it('leaves an existing connection intact on invalid login, then fences old pendi
   expect((await vault()).token?.accessToken).toBe('old-secret');
   expect(await meta(garminPendingKey)).toMatchObject({ generation: 1 });
   vi.setSystemTime(Date.now() + 1000);
-  daily = empty;
+  daily = measured;
   const result = await finalizeCredentialsConnect(await login());
-  expect(await result.history).toMatchObject({ rows: 0, daysChecked: 90 });
+  expect(await result.history).toMatchObject({ rows: 90, daysChecked: 90 });
   expect(await meta(cursor)).toMatchObject({ generation: 2 });
   expect(await meta(garminPendingKey)).toBeNull();
 });
 
-it('repairs failed freshness writes without refetching or repeating a confirmed empty backfill', async () => {
-  await seed(); daily = empty;
+it('repairs failed freshness writes without refetching measured days', async () => {
+  await seed();
   fixture.save.mockResolvedValueOnce(false);
   await expect(backfillWearable('garmin', 3)).rejects.toThrow('storage-failure');
   expect(connection()?.lastSyncAt).toBe(0);
   expect(await meta(garminCompletionKey)).toEqual(await meta(cursor));
   expect(await meta(garminPendingKey)).toBeNull();
-  expect(await syncNow('garmin')).toMatchObject({ daysChecked: 3, rows: 0 });
+  expect(await syncNow('garmin')).toMatchObject({ daysChecked: 3, rows: 3 });
   expect(await meta(garminCompletionKey)).toBeNull();
   expect(connection()?.lastSyncAt).toBeTruthy();
   expect(await recoverIfL1Empty('garmin')).toMatchObject({ skipped: true });
   expect(days).toHaveLength(3);
 });
 
-it('catches up a resumed old window in bounded passes without dropping dates', async () => {
-  await seed(); daily = empty;
+it.each([undefined, 90])('catches up a resumed old window in bounded passes (requested %s days)', async requested => {
+  await seed();
   await setMeta(profile, garminPendingKey, { generation: 1, nextDate: '2025-12-31', startDate: '2025-12-31', endDate: '2026-01-01', rows: 0 });
-  await expect(syncNow('garmin')).resolves.toMatchObject({ rows: 0, daysChecked: 92, endDate: today });
-  expect(new Set(days).size).toBe(92); expect(days.at(-1)).toBe(today);
+  await expect(requested ? backfillWearable('garmin', requested) : syncNow('garmin'))
+    .resolves.toMatchObject({ rows: 92, daysChecked: 92, endDate: today });
+  expect(new Set(days).size).toBe(92); expect(days).toHaveLength(92); expect(days.at(-1)).toBe(today);
   expect(await meta(cursor)).toMatchObject({ endDate: today });
 });
 
@@ -234,13 +238,14 @@ it.each(['switch', 'disconnect', 'replace'])('rolls back a delayed profile save 
   expect((await vault()).token).toBeNull();
   expect(original.wearableConnections?.garmin).toBeUndefined();
   expect(connection()).toBeNull();
-  expect(fixture.save.mock.calls.every(([id, data]) => id === profile && data === original)).toBe(true);
+  expect(fixture.save.mock.calls.every(([id]) => id === profile)).toBe(true);
+  expect(fixture.save.mock.calls[1]?.[1]).not.toBe(original);
   expect(fixture.notify).not.toHaveBeenCalled(); expect(days).toHaveLength(0);
 });
 
-it('aborts queued commits after a new generation even on a zero-row response', async () => {
+it('aborts queued commits after a new generation even on a zero-step response', async () => {
   await seed();
-  daily = async () => { await replaceGarminVault(profile, 1, 77, null, () => {}); return empty(); };
+  daily = async calendarDate => { await replaceGarminVault(profile, 1, 77, null, () => {}); return Response.json({ calendarDate, totalSteps: 0 }); };
   await expect(backfillWearable('garmin', 1)).rejects.toThrow('disconnected');
   expect((await updateMetaVersioned(profile, key, 1, { [cursor]: {} })).saved).toBe(false);
   expect(await meta(cursor)).toBeNull(); expect(connection()?.lastSyncAt).toBe(0);
@@ -266,6 +271,7 @@ it('retains the encrypted account binding only on keep-data, and purges locally 
   await seed(); await backfillWearable('garmin', 1);
   await disconnectWearable('garmin', { deleteData: false });
   expect(await vault()).toEqual({ version: 2, accountId: 77, token: null });
+  expect(buildWearablesSettingsSnapshot(profile, false).garminGeneration).toBe(2);
   expect(await countSource(profile, 'garmin')).toBe(1);
   for (const name of garminSyncKeys) expect(await meta(name)).toBeNull();
   const handle = await login();
@@ -275,6 +281,89 @@ it('retains the encrypted account binding only on keep-data, and purges locally 
   await disconnectWearable('garmin');
   expect(await vault()).toEqual({ version: 3, accountId: null, token: null });
   expect(await countSource(profile, 'garmin')).toBe(0);
+});
+
+it('stops on an unresolved 204 between valid days without covering an existing row', async () => {
+  await seed(); await backfillWearable('garmin', 3);
+  const before = await meta(cursor), freshness = connection()?.lastSyncAt;
+  days.length = 0;
+  daily = calendarDate => calendarDate === '2026-03-31' ? empty() : Response.json({ calendarDate, totalSteps: 42 });
+  await expect(backfillWearable('garmin', 3)).rejects.toThrow('invalid-response');
+  expect(days).toEqual(['2026-03-30', '2026-03-31']);
+  expect(await meta(garminPendingKey)).toMatchObject({ nextDate: '2026-03-30', rows: 0 });
+  expect(await meta(cursor)).toEqual(before); expect(connection()?.lastSyncAt).toBe(freshness);
+  for (const date of days) expect(await getDaily(profile, 'garmin', date)).toMatchObject({ steps: 1000 });
+});
+
+it.each(['read', 'second save', 'same-ID reload'])('preserves the summary and repairs after %s failure', async fault => {
+  await seed();
+  const old = { sources: { garmin: { coverageDays: 20 } } };
+  fixture.data.wearableSummary = old;
+  if (fault === 'second save') fixture.save.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  if (fault === 'read') vi.spyOn(store, 'getDailyRange').mockRejectedValueOnce(new Error('read failed'));
+  if (fault === 'same-ID reload') vi.spyOn(store, 'getDailyRange').mockImplementationOnce(async () => {
+    fixture.data = structuredClone(fixture.data); return [];
+  });
+  await expect(backfillWearable('garmin', 3)).rejects.toThrow(/storage-failure|disconnected/);
+  expect(fixture.data.wearableSummary).toEqual(old);
+  expect(await meta(garminCompletionKey)).toEqual(await meta(cursor));
+  fixture.data = structuredClone(fixture.data);
+  await syncNow('garmin'); expect(days).toHaveLength(3);
+  expect(await meta(garminCompletionKey)).toBeNull();
+  expect(fixture.data.wearableSummary?.metrics?.steps?.primarySource).toBe('garmin');
+});
+
+it.each(['pending', 'completion'])('fills only missing dates after seven-day %s repair on explicit backfill', async kind => {
+  await seed();
+  if (kind === 'pending') daily = empty;
+  else fixture.save.mockResolvedValueOnce(false);
+  await expect(backfillWearable('garmin', 7)).rejects.toThrow();
+  daily = measured; days.length = 0;
+  expect(await backfillWearable('garmin')).toMatchObject({ daysChecked: 90, rows: 90, startDate: '2026-01-02' });
+  const dates = Array.from({ length: 90 }, (_, i) => new Date(Date.UTC(2026, 0, 2 + i)).toISOString().slice(0, 10));
+  expect(days).toEqual([...(kind === 'pending' ? dates.slice(-7) : []), ...dates.slice(0, -7)]);
+  expect(await meta(cursor)).toMatchObject({ daysChecked: 90, rows: 90 });
+});
+
+it('resumes a short window from yesterday and fetches only the uncovered dates of today’s backfill', async () => {
+  await seed();
+  await setMeta(profile, garminPendingKey, { generation: 1, nextDate: '2026-03-25', startDate: '2026-03-25', endDate: '2026-03-31', rows: 0 });
+  await expect(backfillWearable('garmin')).resolves.toMatchObject({ daysChecked: 90, rows: 90 });
+  expect(days.slice(0, 9)).toEqual(['2026-03-25', '2026-03-26', '2026-03-27', '2026-03-28', '2026-03-29', '2026-03-30', '2026-03-31', today, '2026-01-02']);
+  expect(days).toHaveLength(90); expect(new Set(days).size).toBe(90);
+  expect(await meta(cursor)).toMatchObject({ daysChecked: 90, rows: 90 });
+});
+
+it('rechecks an older completion marker that treated unresolved days as covered', async () => {
+  await seed();
+  await setMeta(profile, garminCompletionKey, { generation: 1, startDate: '2026-03-30', endDate: today, rows: 2, daysChecked: 3, at: Date.now() });
+  await expect(syncNow('garmin')).resolves.toMatchObject({ daysChecked: 3, rows: 3 });
+  expect(days).toEqual(['2026-03-30', '2026-03-31', today]);
+  expect(await meta(garminCompletionKey)).toBeNull();
+});
+
+it('rejects an old confirmation before invalidating a replacement login or purging its rows', async () => {
+  await seed(); const displayed = buildWearablesSettingsSnapshot(profile, false).garminGeneration!;
+  const result = await finalizeCredentialsConnect(await login()); await result.history;
+  await expect(disconnectWearable('garmin', { expectedGeneration: displayed })).rejects.toThrow('connection changed');
+  expect(await vault()).toMatchObject({ version: 2, token: { accessToken: 'new-secret' } });
+  expect(await countSource(profile, 'garmin')).toBe(90); expect(connection()?.credentialGeneration).toBe(2);
+});
+
+it('offers removal after expiry, failed reconnect, reload and a different account', async () => {
+  await seed(); await backfillWearable('garmin', 2);
+  const persisted = structuredClone(fixture.data);
+  vi.setSystemTime(Date.now() + 3600001); fixture.save.mockResolvedValueOnce(false);
+  await expect(finalizeCredentialsConnect(await login())).rejects.toThrow('storage-failure');
+  fixture.data = persisted;
+  const handle = await login(); remote.mockResolvedValueOnce(Response.json({ ...identity, profileId: 78 }));
+  await expect(finalizeCredentialsConnect(handle)).rejects.toThrow('account-mismatch');
+  const snapshot = buildWearablesSettingsSnapshot(profile, false);
+  const row = snapshot.groups.flatMap(g => g.rows).find(r => r.id === 'garmin');
+  expect(row?.primaryAction?.label).toBe('Reconnect'); expect(row?.actions.map(a => a.action)).toEqual(['disconnect']);
+  expect(await countSource(profile, 'garmin')).toBe(2);
+  await disconnectWearable('garmin', { expectedGeneration: snapshot.garminGeneration! });
+  expect(await countSource(profile, 'garmin')).toBe(0); expect((await vault()).accountId).toBeNull();
 });
 
 it('replays both journals independently and creates purge tombstones', async () => {

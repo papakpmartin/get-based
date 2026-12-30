@@ -542,7 +542,8 @@ export const ADAPTERS: WearableAdapter[] = [
     id: 'garmin', displayName: 'Garmin Connect', authType: 'credentials', apiHost: 'connectapi.garmin.com',
     beta: true, betaHidden: true, experimentalSelfHost: true, selfHostOnly: true, hostConfiguredOnly: true,
     privacyNotice: 'Your deployment handles sign-in. Tokens and history are encrypted on this device. Disconnect removes local access only.',
-    metrics: {},
+    metrics: hasGarminSummary(GARMIN_CONTRACT_VERSION)
+      ? { steps: { endpoint: 'usersummary-service/usersummary', field: 'totalSteps' } } : {},
   },
   {
     // Manual entry — user-authored weight/BP/pulse records treated as a

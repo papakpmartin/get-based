@@ -33,6 +33,7 @@ export interface WearablesRow {
   actions: WearablesAction[];
 }
 export interface WearablesSettingsSnapshot {
+  garminGeneration?: number | undefined;
   profileId: string;
   stripHidden: boolean;
   groups: { id: string; title: string; hint: string; rows: WearablesRow[] }[];
@@ -50,6 +51,7 @@ export interface WearablesSettingsComponentView {
   setImportProgress(progress: WearablesImportProgress | null): void;
 }
 export interface WearablesSettingsView extends WearablesSettingsComponentView {
+  garminGeneration?: number | undefined;
   readonly disposed: AbortSignal;
   isCurrent(): boolean;
   profileId: string;

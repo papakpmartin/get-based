@@ -7,6 +7,15 @@ import { inlineServiceWorkerAssets } from '../scripts/service-worker-source.js';
 import { parseAppShellEntries } from '../scripts/app-shell-budget.mjs';
 import {MOBILE_DASHBOARD_PAGE, MOBILE_DASHBOARD_STACK, isSvelteCompatibilityChunk} from '../scripts/svelte-compatibility-outputs.mjs';
 
+it('resolves the compiled wearable Settings graph and lazy Garmin paths from the native offline shell', async () => {
+  const worker = inlineServiceWorkerAssets(await fs.readFile('service-worker.js', 'utf8'), await fs.readFile('service-worker-assets.js', 'utf8'));
+  const shell = new Set(parseAppShellEntries(worker));
+  const graph = await collectRawModuleAssets(new Set(['/js/wearables-settings-panel.js']), url => fs.readFile(url.slice(1), 'utf8'));
+  for (const url of ['/js/components/WearablesSettings.svelte.native.js', '/js/wearables-garmin.js', '/js/wearables-garmin-auth.js',
+    '/js/wearables-garmin-connect.js', '/js/wearables-connection-state.js', '/shared/garmin-contract.js']) expect(graph.has(url)).toBe(true);
+  expect([...graph].filter(url => !shell.has(url))).toEqual([]);
+});
+
 it('precaches the native dashboard graph and prunes its compatibility entries from the optimized shell', async () => {
   const entries = new Set([MOBILE_DASHBOARD_PAGE, MOBILE_DASHBOARD_STACK].map(file => '/' + file + '.native.js'));
   const graph = await collectRawModuleAssets(entries, url => fs.readFile(url.slice(1), 'utf8'));

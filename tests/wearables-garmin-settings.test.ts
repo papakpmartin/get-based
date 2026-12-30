@@ -8,7 +8,7 @@ import { buildWearablesSettingsSnapshot } from '../js/wearables-settings-view.js
 import { disposeWearablesSettings, getWearablesSettingsView } from '../js/wearables-settings-component.js';
 import { hydrateWearablesSettingsPanel, wearableSettingsActionHandlers as actions } from '../js/wearables-settings-panel.js';
 
-const ports = vi.hoisted(() => ({ profile: 'a', connected: false, reauth: false, config: vi.fn(), confirm: vi.fn(),
+const ports = vi.hoisted(() => ({ profile: 'a', loaded: 'a', generation: 2, connected: false, reauth: false, config: vi.fn(), confirm: vi.fn(),
   post: vi.fn(), bodies: [] as unknown[], finalize: vi.fn(), oauth: vi.fn(), notify: vi.fn(), sync: vi.fn(), disconnect: vi.fn() }));
 vi.mock('../shared/garmin-contract.js', async original => ({
   ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v1',
@@ -21,7 +21,7 @@ vi.mock('../js/wearables-garmin.js', async original => ({
   },
 }));
 vi.mock('../js/state.js', () => ({ state: { importedData: {} } }));
-vi.mock('../js/profile.js', () => ({ getActiveProfileId: () => ports.profile }));
+vi.mock('../js/profile.js', () => ({ getActiveProfileId: () => ports.profile, isActiveProfileDataOwner: (id: string) => id === ports.loaded }));
 vi.mock('../js/utils.js', () => ({ showConfirmDialog: ports.confirm, showNotification: ports.notify }));
 vi.mock('../js/wearables-settings-runtime.js', () => ({ confirmWearableSettingsAction: ports.confirm, navigateWearablesDashboard: vi.fn() }));
 vi.mock('../js/wearables-store.js', () => ({ getDailyRange: async () => [] }));
@@ -29,7 +29,7 @@ vi.mock('../js/wearables-summary.js', () => ({}));
 vi.mock('../js/wearables-manual.js', () => ({}));
 let attempt: GarminAttempt;
 vi.mock('../js/wearables-connect.js', () => ({
-  getConnection: (id: string) => id === 'garmin' && ports.connected ? { credentialGeneration: 2, needsReauth: ports.reauth } : null,
+  getConnection: (id: string) => id === 'garmin' && ports.connected ? { credentialGeneration: ports.generation, needsReauth: ports.reauth } : null,
   listConnectedSources: () => ports.connected ? { garmin: {} } : {},
   beginConnectOAuth: ports.oauth, loadWearableRuntimeConfig: ports.config, syncNow: ports.sync, disconnectWearable: ports.disconnect,
   beginConnectCredentials: (_id: string, current: () => boolean) => (attempt = new GarminAttempt(current)),
@@ -40,7 +40,7 @@ vi.mock('../js/wearables-connect.js', () => ({
 
 const grant = { status: 200, data: { kind: 'authorized', token_type: 'Bearer', access_token: 'private-token', expires_in: 3600 } };
 const challenge = 'z'.repeat(43);
-const mfa = () => ({ status: 202, data: { kind: 'mfa', method: 'unknown', challenge, expiresAt: Date.now() + 5000 } });
+const mfa = (method = 'sms') => ({ status: 202, data: { kind: 'mfa', method, challenge, expiresAt: Date.now() + 5000 } });
 const row = () => document.querySelector('[data-adapter="garmin"]');
 const dialog = () => document.querySelector('dialog')!;
 const flush = () => vi.advanceTimersByTimeAsync(0);
@@ -59,7 +59,7 @@ beforeEach(() => {
   Object.assign(HTMLDialogElement.prototype, {
     showModal(this: HTMLDialogElement) { this.open = true; }, close(this: HTMLDialogElement) { this.open = false; },
   });
-  ports.profile = 'a'; ports.connected = ports.reauth = false; ports.bodies = [];
+  ports.profile = ports.loaded = 'a'; ports.generation = 2; ports.connected = ports.reauth = false; ports.bodies = [];
   ports.confirm.mockResolvedValue(true); ports.post.mockResolvedValue(grant);
   ports.finalize.mockImplementation(async () => { ports.connected = true; return { generation: 2, history: Promise.resolve({ daysChecked: 90, rows: 0 }) }; });
   localStorage.clear(); sessionStorage.clear(); applyGarminConfigured(true);
@@ -85,7 +85,37 @@ it('rehydrates a late capability, keeps reauth removable and bypasses OAuth on c
   applyGarminConfigured(false); hydrateWearablesSettingsPanel(); expect(row()?.textContent).toContain('Sync paused');
   expect(row()?.querySelectorAll('button')).toHaveLength(1);
   ports.confirm.mockResolvedValue(true); await actions.handleWearableDisconnect('garmin');
-  expect(ports.disconnect).toHaveBeenCalledWith('garmin', { deleteData: true });
+  expect(ports.disconnect).toHaveBeenCalledWith('garmin', { deleteData: true, expectedProfileId: 'a', expectedGeneration: 2 });
+});
+
+it('does not mount or operate on A data under a selector already changed to B', async () => {
+  ports.profile = 'b'; hydrateWearablesSettingsPanel();
+  expect(getWearablesSettingsView()).toBeNull();
+  await connect(); await actions.handleWearableDisconnect('garmin');
+  expect(ports.confirm).not.toHaveBeenCalled(); expect(ports.disconnect).not.toHaveBeenCalled();
+});
+
+it('keeps the displayed generation when Settings refreshes during a disconnect confirmation', async () => {
+  ports.connected = true; hydrateWearablesSettingsPanel();
+  let confirm!: (result: boolean) => void;
+  ports.confirm.mockReturnValueOnce(new Promise<boolean>(resolve => { confirm = resolve; }));
+  const removal = actions.handleWearableDisconnect('garmin');
+  ports.generation = 3; hydrateWearablesSettingsPanel();
+  expect(getWearablesSettingsView()?.garminGeneration).toBe(3);
+  confirm(true); await removal;
+  expect(ports.disconnect).toHaveBeenCalledExactlyOnceWith('garmin', { deleteData: true, expectedProfileId: 'a', expectedGeneration: 2 });
+});
+
+it.each(['credentials', 'mfa'])('restores keyboard focus to Connect after cancelling %s', async stage => {
+  ports.post.mockResolvedValueOnce(mfa());
+  const button = row()!.querySelector('button')!;
+  button.focus(); button.click(); await flush();
+  expect(button.disabled).toBe(true);
+  if (stage === 'mfa') {
+    submit('private@example.test', 'secret'); await flush();
+    dialog().querySelector<HTMLButtonElement>('button[type=button]')!.click();
+  } else dialog().querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  await flush(); expect(button.disabled).toBe(false); expect(document.activeElement).toBe(button);
 });
 
 it('submits once per prompt and retries only confirmed wrong codes without publishing secrets', async () => {
@@ -95,7 +125,7 @@ it('submits once per prompt and retries only confirmed wrong codes without publi
   const task = connect(); await flush();
   expect(document.activeElement).toBe(dialog().querySelector('[type=email]'));
   submit('private@example.test', ' private-password '); await flush();
-  expect(dialog().textContent).not.toMatch(/email|sms/i);
+  expect(dialog().textContent).toMatch(/sms|text message/i);
   submit('00129'); await flush(); expect(dialog().querySelector('[role=alert]')?.textContent).toContain('Incorrect');
   submit('00130'); await task;
   expect(ports.post).toHaveBeenCalledTimes(3); expect(ports.finalize).toHaveBeenCalledOnce();
@@ -145,10 +175,10 @@ it('aborts in-flight sign-in on disposal and ignores a late grant', async () => 
 });
 
 it('stops on an unsupported challenge without prompting for another code', async () => {
-  ports.post.mockRejectedValueOnce(new GarminError('unsupported-challenge', 422));
+  ports.post.mockResolvedValueOnce(mfa('unknown'));
   const task = connect(); await flush(); submit('private@example.test','secret'); await task;
   expect(dialog()).toBeNull(); expect(document.body.textContent).toContain('unsupported');
-  expect(ports.post).toHaveBeenCalledOnce(); expect(ports.finalize).not.toHaveBeenCalled();
+  expect(ports.bodies[1]).toEqual({ garmin_cancel: { challenge } }); expect(ports.finalize).not.toHaveBeenCalled();
 });
 
 it('never announces a connection on durable failure or exposes the exception', async () => {

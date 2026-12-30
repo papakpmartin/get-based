@@ -3,6 +3,7 @@ import type { WearableProfileMutation } from './wearable-persistence-types.js';
 // Durable profile-side completion for wearable disconnects.
 
 import { saveImportedDataForProfile } from './data.js';
+import { getActiveProfileId, isActiveProfileDataOwner } from './profile.js';
 import { deleteImportedArrayItems } from './data-merge.js';
 import { deleteMeta, getMeta } from './wearables-store.js';
 
@@ -64,12 +65,15 @@ export async function recoverPendingWearableDisconnect(profileId: string, import
 }
 
 export async function recoverWearableJournal(profileId: string, importedData: WearableProfileMutation, adapterId: string) {
+  const current = () => adapterId !== 'garmin' || (getActiveProfileId() === profileId && isActiveProfileDataOwner(profileId, importedData));
+  if (!current()) return false;
   const pending = (await getMeta(profileId, pendingWearableDisconnectMetaKey(adapterId)).catch(() => null) as { adapterId?: unknown; deleteData?: unknown } | null);
-  if (!pending || pending.adapterId !== adapterId) return false;
+  if (!pending || pending.adapterId !== adapterId || !current()) return false;
   applyWearableDisconnectToProfile(importedData, adapterId, {
     deleteData: pending.deleteData !== false,
   });
-  const persisted = await saveImportedDataForProfile(profileId, importedData);
+  const persisted = adapterId === 'garmin' ? await saveImportedDataForProfile(profileId, importedData, { canCommit: current, canAdopt: current })
+    : await saveImportedDataForProfile(profileId, importedData);
   if (persisted === false) return false;
   return clearPendingWearableDisconnect(profileId, adapterId);
 }

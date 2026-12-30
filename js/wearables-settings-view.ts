@@ -5,6 +5,7 @@ import { adapterById, visibleAdapters, getOAuthClientId, isOAuthAdapterConfigure
 import { brandAsset } from './brand-assets.js';
 import { groupWearableAdapters } from './wearables-settings-groups.js';
 import { listConnectedSources, getConnection } from './wearables-connect.js';
+import { retainedGarminGeneration } from './wearables-credential-vault.js';
 import { SELF_HOSTED_WEARABLE_MESSAGE } from './url-safety.js';
 export function formatWearableUpdated(ts: unknown): string {
   if (!ts) return 'Not synced yet';
@@ -18,8 +19,8 @@ export function formatWearableUpdated(ts: unknown): string {
 function action(action: WearablesAction['action'], label: string, adapter?: string, tone: WearablesAction['tone'] = 'primary'): WearablesAction {
   return { action, label, adapter, tone };
 }
-function row(adapter: WearableAdapter, connected: boolean): WearablesRow {
-  const conn = connected ? getConnection(adapter.id) : null;
+function row(adapter: WearableAdapter, connected: boolean, retained = false): WearablesRow {
+  const conn = retained ? { needsReauth: true } as WearableConnection : connected ? getConnection(adapter.id) : null;
   const asset = brandAsset(adapter.id);
   const unavailable = !isWearableAdapterAvailable(adapter);
   const credentials = adapter.authType === 'credentials';
@@ -109,10 +110,15 @@ function row(adapter: WearableAdapter, connected: boolean): WearablesRow {
   return result;
 }
 export function buildWearablesSettingsSnapshot(profileId: string, stripHidden: boolean): WearablesSettingsSnapshot {
-  const connected = listConnectedSources();
+  const retained = retainedGarminGeneration(profileId);
+  const connected = { ...listConnectedSources() };
+  if (retained) connected.garmin = {};
+  const generation = retained ?? (connected.garmin && getConnection('garmin')?.credentialGeneration);
   const groups = groupWearableAdapters(visibleAdapters(Object.keys(connected)), connected, adapter => {
     const conn: WearableConnection | null = getConnection(adapter.id);
-    return adapter.legacyMigrationOnly || conn?.needsReauth || !isWearableAdapterAvailable(adapter);
+    return (adapter.id === 'garmin' && !!retained) || adapter.legacyMigrationOnly || conn?.needsReauth || !isWearableAdapterAvailable(adapter);
   });
-  return { profileId, stripHidden, groups: groups.map(group => ({ id: group.id, title: group.title, hint: group.hint, rows: group.items.map(adapter => row(adapter, !!connected[adapter.id])) })) };
+  return { profileId, stripHidden, garminGeneration: typeof generation === 'number' ? generation : undefined,
+    groups: groups.map(group => ({ id: group.id, title: group.title, hint: group.hint,
+      rows: group.items.map(adapter => row(adapter, !!connected[adapter.id], adapter.id === 'garmin' && !!retained)) })) };
 }

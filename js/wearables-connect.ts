@@ -7,7 +7,7 @@ import type { WearableConnection } from './wearable-persistence-types.js';
 import { clearCachedCredential, connectionHasCredentials, getConnection, getConnections, hydratedConnection,
   latestHydratedConnection, listConnectedSources, listConnectedSourcesFor, removeConnection,
   saveConnection, saveConnectionWithCredentials } from './wearables-connection-state.js';
-import { garminMetadata, invalidateGarmin, notifyGarminFailure, runGarmin } from './wearables-garmin-connect.js';
+import { garminMetadata, invalidateGarmin, notifyGarminFailure, ownsGarminProfile, runGarmin } from './wearables-garmin-connect.js';
 export { getConnection, listConnectedSources };
 export { beginConnectCredentials, cancelCredentialsConnect, completeConnectCredentials,
   completeCredentialsMfa, finalizeCredentialsConnect } from './wearables-garmin-connect.js';
@@ -482,14 +482,21 @@ export async function incrementalSyncWearable(adapterId: string, { force = false
 
 // Disconnect
 
-export async function disconnectWearable(adapterId: string, options: { deleteData?: boolean; expectedProfileId?: string } = {}) {
+export async function disconnectWearable(adapterId: string, options: { deleteData?: boolean; expectedProfileId?: string; expectedGeneration?: number } = {}) {
   const ownedOptions = { ...options, expectedProfileId: options.expectedProfileId || getActiveProfileId() };
   if (adapterId === 'garmin') {
     const profile = ownedOptions.expectedProfileId, data = state.importedData;
-    if (profile !== getActiveProfileId()) throw new Error('Profile changed before wearable disconnect.');
-    invalidateGarmin(profile);
-    const run = () => {
-      if (state.importedData !== data) throw new Error('Profile changed before wearable disconnect.');
+    if (!ownsGarminProfile(profile, data)) throw new Error('Profile changed before wearable disconnect.');
+    const expected = ownedOptions.expectedGeneration;
+    if (expected === undefined) invalidateGarmin(profile);
+    const run = async () => {
+      if (!ownsGarminProfile(profile, data)) throw new Error('Profile changed before wearable disconnect.');
+      if (expected !== undefined) {
+        if (await getMeta(profile, wearableCredentialGenerationKey('garmin')) !== expected || !ownsGarminProfile(profile, data)) {
+          throw new Error('Garmin connection changed before disconnect.');
+        }
+        invalidateGarmin(profile);
+      }
       return disconnectWearableLocked(adapterId, ownedOptions);
     };
     return typeof globalThis.navigator?.locks?.request === 'function' ? navigator.locks.request(`getbased:garmin:lifecycle:${profile}`, run) : run();
@@ -499,12 +506,16 @@ export async function disconnectWearable(adapterId: string, options: { deleteDat
     : disconnectWearableLocked(adapterId, ownedOptions);
 }
 
-async function disconnectWearableLocked(adapterId: string, { deleteData = true, expectedProfileId }: { deleteData?: boolean; expectedProfileId?: string } = {}) {
+async function disconnectWearableLocked(adapterId: string, { deleteData = true, expectedProfileId, expectedGeneration }: {
+  deleteData?: boolean; expectedProfileId?: string; expectedGeneration?: number;
+} = {}) {
   const profileId = getActiveProfileId();
   if (expectedProfileId && profileId !== expectedProfileId) throw new Error('Profile changed before wearable disconnect. Retry on the original profile.');
   // Keep post-await mutations bound to the initiating profile; loadProfile()
   // replaces the global and could otherwise redirect the purge.
   const profileData = state.importedData;
+  const current = () => ownsGarminProfile(profileId, profileData);
+  if (adapterId === 'garmin' && !current()) throw new Error('Profile changed before wearable disconnect.');
   // A failed requested purge leaves the connection intact so the user can
   // retry instead of receiving false success with inaccessible rows present.
   if (deleteData && !usesCredentialVault(adapterId)) {
@@ -515,7 +526,8 @@ async function disconnectWearableLocked(adapterId: string, { deleteData = true, 
     // row deletion, and cursor deletion share one IndexedDB transaction. A
     // stale cross-tab write cannot land between clearing data and revoking credentials.
     const recoveryJournal = adapterId === 'google_health' || adapterId === 'garmin' ? {
-      ...(adapterId === 'garmin' ? { metaKeys: [...garminSyncKeys, ...(deleteData ? [garminBindingKey] : [])] } : {}),
+      ...(adapterId === 'garmin' ? { expectedVersion: expectedGeneration, canCommit: current,
+        metaKeys: [...garminSyncKeys, ...(deleteData ? [garminBindingKey] : [])] } : {}),
       metaWrites: {
         [pendingWearableDisconnectMetaKey(adapterId)]: {
           adapterId, deleteData, createdAt: Date.now(),
@@ -531,10 +543,12 @@ async function disconnectWearableLocked(adapterId: string, { deleteData = true, 
         ...recoveryJournal,
       } : recoveryJournal,
     );
+    if (adapterId === 'garmin' && generation === undefined) throw new Error('Garmin connection changed before disconnect.');
     clearCachedCredential(profileId, adapterId);
-    try { clearLocalWearableCredential(profileId, adapterId, generation); }
+    try { clearLocalWearableCredential(profileId, adapterId, generation, adapterId === 'garmin' && !deleteData); }
     catch (error) { if (adapterId !== 'garmin') throw error; }
   }
+  if (adapterId === 'garmin' && !current()) throw new Error('Profile changed during wearable disconnect.');
   applyWearableDisconnectToProfile(profileData, adapterId, { deleteData });
   let remainingSources: Record<string, WearableConnectionSummary> | null = null;
   if (deleteData) {
@@ -549,7 +563,8 @@ async function disconnectWearableLocked(adapterId: string, { deleteData = true, 
   }
 
   // Persist to the captured profile before any best-effort summary rebuild.
-  const persisted = await saveImportedDataForProfile(profileId, profileData);
+  const persisted = adapterId === 'garmin' ? await saveImportedDataForProfile(profileId, profileData, { canCommit: current, canAdopt: current })
+    : await saveImportedDataForProfile(profileId, profileData);
   if (persisted === false) {
     throw new Error('Wearable disconnect could not be persisted for this profile.');
   }
@@ -558,7 +573,11 @@ async function disconnectWearableLocked(adapterId: string, { deleteData = true, 
   if (deleteData && remainingSources && Object.keys(remainingSources).length > 0
     && getActiveProfileId() === profileId && state.importedData === profileData) {
     // A switched-away profile recomputes safely when it is next loaded.
-    await syncWearableSummary(profileId, remainingSources, { force: true });
+    if (adapterId === 'garmin') {
+      await syncWearableSummary(profileId, remainingSources, { force: true, strict: { current, save: async () => {
+        if (!await saveImportedDataForProfile(profileId, profileData, { canCommit: current, canAdopt: current })) throw new Error('Summary save failed.');
+      } } });
+    } else await syncWearableSummary(profileId, remainingSources, { force: true });
   }
 }
 
@@ -569,10 +588,10 @@ export async function syncNow(adapterId: string, { force = false } = {}) {
   const profileData = state.importedData;
   const profileCurrent = () => getActiveProfileId() === profileId && state.importedData === profileData;
   if (adapterId === 'garmin') {
-    const generation = getConnection('garmin')?.credentialGeneration;
+    const generation = profileData?.wearableConnections?.garmin?.credentialGeneration;
     try { return await runGarmin(); }
     catch (error) {
-      if (profileCurrent() && getConnection('garmin')?.credentialGeneration === generation) notifyGarminFailure(error);
+      if (ownsGarminProfile(profileId, profileData) && getConnection('garmin')?.credentialGeneration === generation) notifyGarminFailure(error);
       throw error;
     }
   }
@@ -603,6 +622,7 @@ export async function syncNow(adapterId: string, { force = false } = {}) {
 }
 
 export async function recoverIfL1Empty(adapterId: string) {
+  if (adapterId === 'garmin' && !ownsGarminProfile(getActiveProfileId(), state.importedData)) return { skipped: true as const };
   const conn = getConnection(adapterId);
   if (!connectionHasCredentials(adapterId, conn)) return { skipped: true as const };
   // Skip if the connection is already flagged as needing reauth — backfill
@@ -613,10 +633,9 @@ export async function recoverIfL1Empty(adapterId: string) {
   if (adapterId === 'garmin') {
     const data = state.importedData;
     if (!isWearableAdapterAvailable(adapterId)) return { skipped: true as const, reason: 'deployment-unavailable' };
-    const [pending, completion, cursor] = await garminMetadata(profileId);
+    const [pending, completion] = await garminMetadata(profileId);
     if (data !== state.importedData || profileId !== getActiveProfileId() || conn !== getConnection(adapterId)) return { skipped: true as const };
     if (pending || completion) return syncNow('garmin');
-    if (cursor && cursor.rows === 0) return { skipped: true as const, rows: 0 };
     const rows = await countSource(profileId, adapterId);
     if (rows || data !== state.importedData || profileId !== getActiveProfileId() || conn !== getConnection(adapterId)) return { skipped: true as const, rows };
     return runGarmin(BACKFILL_DAYS);
@@ -649,6 +668,7 @@ async function maybeSyncStaleSources() {
   const now = Date.now();
   for (const [sid, conn] of Object.entries(sources)) {
     if (!current()) return;
+    if (sid === 'garmin' && !ownsGarminProfile(profile, data)) continue;
     if (!connectionHasCredentials(sid, conn)) continue;
     const adapter = adapterById(sid);
     if (!isWearableAdapterAvailable(adapter)) continue;
@@ -703,7 +723,7 @@ export function loadWearableRuntimeConfig(options: { waitForFetch?: boolean } = 
       try {
         const res = await fetch(getProxyApiUrl(), {
           method: 'POST',
-          redirect: 'error', cache: 'no-store',
+          redirect: 'follow', cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ wearable_runtime_config: true }),
           signal: controller.signal,
@@ -715,8 +735,10 @@ export function loadWearableRuntimeConfig(options: { waitForFetch?: boolean } = 
         if (!('configured' in data) || !data.configured || typeof data.configured !== 'object' || Array.isArray(data.configured)) return;
         applyOAuthConfigured(data.configured);
         const flag = 'garmin' in data.configured ? data.configured.garmin : undefined;
-        applyGarminConfigured(!controller.signal.aborted && flag);
-        loaded = !controller.signal.aborted && typeof flag === 'boolean';
+        applyGarminConfigured(!controller.signal.aborted && !res.redirected && flag);
+        const legacy = !('garmin' in data.configured) && Object.entries(data.configured)
+          .some(([id, enabled]) => adapterById(id)?.authType === 'oauth2' && typeof enabled === 'boolean');
+        loaded = !controller.signal.aborted && (typeof flag === 'boolean' || legacy);
       } catch { /* offline / proxy missing — silently fall back to hardcoded */ }
     })().finally(() => {
       clearTimeout(timeoutId);

@@ -62,7 +62,7 @@ it('checks UTC round trips, leap days, DST, future, order and inclusive bounds b
   expect(remote).not.toHaveBeenCalled();
 });
 
-it('uses only 91 policy-valid paced reads for 90 days and keeps confirmed empty days out of rows', async () => {
+it('uses only 91 policy-valid paced reads for 90 measured days including zero steps', async () => {
   const starts: number[] = [];
   remote.mockImplementation(async (url, init) => {
     starts.push(Date.now());
@@ -73,14 +73,14 @@ it('uses only 91 policy-valid paced reads for 90 days and keeps confirmed empty 
     const result = validateGarminDataRequest(body);
     if (!result.ok) throw new Error('Policy rejected');
     if (!result.day) return Response.json(identity);
-    return result.day === day ? new Response(null, { status: 204 }) : Response.json({ calendarDate: result.day, totalSteps: 0 });
+    return Response.json({ calendarDate: result.day, totalSteps: 0 });
   });
   const ctx = context();
   const pending = fetchGarminDailyRange(ctx, '2024-01-01', '2024-03-30');
   await vi.advanceTimersByTimeAsync(91000);
   const rows = await pending;
-  expect(rows).toHaveLength(89);
-  expect(rows.map(r => r.date)).not.toContain(day);
+  expect(rows).toHaveLength(90);
+  expect(rows.find(r => r.date === day)?.steps).toBe(0);
   expect(rows.at(-1)?.date).toBe('2024-03-30');
   expect(ctx.commit).toHaveBeenCalledTimes(13);
   expect(starts).toHaveLength(91);

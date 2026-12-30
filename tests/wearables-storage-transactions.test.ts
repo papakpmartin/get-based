@@ -52,6 +52,21 @@ describe('wearable storage transaction durability', () => {
   });
 });
 
+it('checks delete ownership and generation in the transaction before touching rows or metadata', async () => {
+  const profile = `guarded-revocation-${crypto.randomUUID()}`;
+  await upsertDailyBatchRaw(profile, [{ source: 'oura', date: '2026-09-29', rhr: 50 }]);
+  await setMeta(profile, 'record', { token: 'opaque' });
+  await setMeta(profile, 'generation', 2);
+  try {
+    for (const guard of [{ expectedVersion: 1 }, { expectedVersion: 2, canCommit: () => false }]) {
+      await expect(bumpMetaVersionAndDelete(profile, 'record', 'generation', { ...guard, source: 'oura' })).resolves.toBeUndefined();
+      expect(await getAllDailyRaw(profile)).toHaveLength(1);
+      expect(await getMeta(profile, 'record')).toEqual({ token: 'opaque' });
+      expect(await getMeta(profile, 'generation')).toBe(2);
+    }
+  } finally { await deleteWearablesDB(profile); }
+});
+
 it('withholds obsolete Withings classifications through partial resync while retaining the raw backup row', async () => {
   const profile = `withings-classification-${crypto.randomUUID()}`, source = 'withings', date = '2026-05-01';
   const { getDaily } = await import('../js/wearables-store.js');

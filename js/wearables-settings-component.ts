@@ -17,10 +17,10 @@ export function mountWearablesSettings(host: HTMLElement, initial: WearablesSett
   const isCurrent = () => !!root && host.contains(root) && component === owner && target === host && host.isConnected;
   const apply = (action: () => void) => { if (isCurrent()) flushSync(action); };
   lifetime = new AbortController();
-  view = { isCurrent, profileId: initial.profileId, disposed: lifetime.signal,
+  view = { isCurrent, profileId: initial.profileId, disposed: lifetime.signal, garminGeneration: initial.garminGeneration,
     update: next => {
       if (isCurrent() && next.profileId !== initial.profileId) mountWearablesSettings(host, next);
-      else apply(() => owner.update(next));
+      else apply(() => { view!.garminGeneration = next.garminGeneration; owner.update(next); });
     },
     requestGarminPrompt: async (spec, signal) => {
       if (!isCurrent() || signal.aborted) return null;

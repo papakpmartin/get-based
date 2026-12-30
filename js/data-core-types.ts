@@ -10,12 +10,14 @@ export interface ProfileFieldExpectation {
 export interface ProfileSaveOptions {
   /** Recheck approval/source ownership inside the locked commit, before storage changes. */
   canCommit?: () => boolean;
+  /** A scoped repair can commit to storage even when no live object owns that profile. */
+  canAdopt?: (data: ImportedDataRecord) => boolean;
   baseData?: Partial<ImportedDataRecord> | undefined;
   expectedData?: string | null | undefined;
   /** Background snapshot upgrades may retry a rejected CAS without a user-edit conflict toast. */
   notifyOnStaleSnapshot?: boolean;
   expectedProfileRecords?: Array<{ key: 'notes' | 'supplements' | 'nutritionMeals'; id: string; value: unknown }>;
-  expectedProfileMapEntries?: Array<{ key: 'manualBodyReadings' | 'manualMetricTombstones' | 'manualValues' | 'markerNotes' | 'markerValueNotes' | 'markerLabels' | 'categoryLabels' | 'labPanelTombstones' | 'refOverrides' | 'labOrdering'; id: string; value: unknown }>;
+  expectedProfileMapEntries?: Array<{ key: 'wearableConnections' | 'manualBodyReadings' | 'manualMetricTombstones' | 'manualValues' | 'markerNotes' | 'markerValueNotes' | 'markerLabels' | 'categoryLabels' | 'labPanelTombstones' | 'refOverrides' | 'labOrdering'; id: string; value: unknown }>;
   expectedCustomMarkerStates?: Array<{ markerKey: string; value: unknown }>;
   expectedLabDateRecords?: Array<{ date: string; value: unknown; deletion?: { deleted: boolean; deletedAt: unknown; clearedAt: unknown } }>;
   expectedLabPanelRecords?: Array<{ panelId: string; value: unknown }>;
