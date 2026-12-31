@@ -156,7 +156,7 @@ async function completeTicket(config: GarminConfig, jar: CookieJar, signal: Abor
   const token_type = exchanged.token_type;
   const expires_in = exchanged.expires_in;
   const problem = !isGarminToken(access_token) ? 'access-token'
-    : token_type !== 'Bearer' ? 'token-type'
+    : typeof token_type !== 'string' || token_type.toLowerCase() !== 'bearer' ? 'token-type'
     : typeof expires_in !== 'number' ? 'expires-in-type'
     : !Number.isSafeInteger(expires_in) ? 'expires-in-not-integer'
     : expires_in <= 0 ? 'expires-in-range'

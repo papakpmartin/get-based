@@ -25,7 +25,7 @@ const page = () => {
 };
 // Observed 2026-12-30: Garmin serves the preauthorized token pair as text/plain.
 const tokens = (body = pair, type = 'text/plain; charset=utf-8') => new Response(body, { headers: { 'content-type': type } });
-const exchange = () => Response.json({ ...bearer, refresh_token: 'never-return' });
+const exchange = (token_type = 'bearer') => Response.json({ ...bearer, token_type, refresh_token: 'never-return' });
 function queue(...responses: Response[]) {
   for (const response of responses) upstream.mockResolvedValueOnce(response);
 }
@@ -144,8 +144,10 @@ it.each([false, true])('completes a signed ticket with scoped cookies (MFA: %s)'
 
 it('accepts a form-encoded preauth response as well as text/plain', async () => {
   const handle = await start();
-  queue(success(), tokens(pair, 'application/x-www-form-urlencoded'), exchange());
-  expect((await verify(handle)).status).toBe(200);
+  queue(success(), tokens(pair, 'application/x-www-form-urlencoded'), exchange('Bearer'));
+  const response = await verify(handle);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ kind: 'authorized', ...bearer });
 });
 
 it('permits only explicit wrong-code retries and consumes the third attempt', async () => {
@@ -237,7 +239,8 @@ it('distinguishes definitive rejection from unsupported steps and malformed resp
     [page(), Response.json({ responseStatus: { type: 'SUCCESSFUL' } })], [page(), Response.json({ responseStatus: { type: 'CAPTCHA' } })],
     [page(), Response.json({ responseStatus: { type: 'SUCCESSFUL' }, serviceTicketId: 'x'.repeat(262144) })],
     ...['oauth_token=x', 'oauth_token_secret=y', pair + '&oauth_token=again'].map(value => [page(), success(), tokens(value)]),
-    ...[{ access_token: '' }, { token_type: 'Other' }, ...[undefined, 0, -1, '1', 1.2, Number.MAX_SAFE_INTEGER].map(expires_in => ({ expires_in }))]
+    ...[{ access_token: '' }, { token_type: 'Other' }, { token_type: null },
+      ...[undefined, 0, -1, '1', 1.2, Number.MAX_SAFE_INTEGER].map(expires_in => ({ expires_in }))]
       .map(change => [page(), success(), tokens(), Response.json({ ...bearer, ...change })]),
   ]) {
     upstream.mockReset();
