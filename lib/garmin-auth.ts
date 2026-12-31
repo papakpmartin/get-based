@@ -152,12 +152,21 @@ async function completeTicket(config: GarminConfig, jar: CookieJar, signal: Abor
     method: 'POST', body: fields.toString(), headers: { 'Content-Type': form, Authorization: authorization },
   }, signal, json, jar, false, 'exchange'));
   logStep('exchange-ok', { keys: Object.keys(exchanged).sort() });
-  const { access_token, token_type, expires_in } = exchanged;
-  if (!isGarminToken(access_token) || token_type !== 'Bearer' || typeof expires_in !== 'number'
-      || !Number.isSafeInteger(expires_in) || expires_in <= 0 || Date.now() + expires_in * 1000 > 8.64e15) {
-    throw new GarminFailure();
-  }
-  return { kind: 'authorized', access_token, token_type, expires_in };
+  const access_token = exchanged.access_token;
+  const token_type = exchanged.token_type;
+  const expires_in = exchanged.expires_in;
+  const problem = !isGarminToken(access_token) ? 'access-token'
+    : token_type !== 'Bearer' ? 'token-type'
+    : typeof expires_in !== 'number' ? 'expires-in-type'
+    : !Number.isSafeInteger(expires_in) ? 'expires-in-not-integer'
+    : expires_in <= 0 ? 'expires-in-range'
+    : Date.now() + expires_in * 1000 > 8.64e15 ? 'expires-in-overflow' : null;
+  logStep('exchange-check', { ok: problem === null, problem,
+    tokenType: typeof token_type === 'string' ? token_type.slice(0, 24) : typeof token_type,
+    expiresIn: typeof expires_in === 'number' ? expires_in : String(expires_in).slice(0, 32),
+    accessTokenLength: typeof access_token === 'string' ? access_token.length : typeof access_token });
+  if (problem !== null) throw new GarminFailure();
+  return { kind: 'authorized', access_token, token_type: 'Bearer', expires_in };
 }
 
 interface Challenge {
