@@ -35,10 +35,10 @@ const sso = 'https://sso.garmin.com/mobile';
 // Mobile service URL targeted by the GCM_ANDROID_DARK client identity.
 // Observed 2026-12-29 against the live SSO page; keep operator-verified before enablement.
 export const GARMIN_SERVICE_URL = 'https://mobile.integration.garmin.com/gcm/android';
-export const garminProfileUrl = () => `${api}/userprofile-service/userprofile`;
+export const garminProfileUrl = () => `${api}/userprofile-service/socialProfile`;
 export function garminSummaryUrl(displayName: string, day: string): string {
   if (!isGarminDisplayName(displayName) || !isGarminDay(day)) throw new RangeError('Invalid Garmin summary');
-  return `${api}/usersummary-service/usersummary/${encodeURIComponent(displayName)}?calendarDate=${day}`;
+  return `${api}/usersummary-service/usersummary/daily/${encodeURIComponent(displayName)}?calendarDate=${day}`;
 }
 export function garminSsoUrls(clientId: string, service: string) {
   const params = new URLSearchParams({ clientId, locale: 'en-US', service });

@@ -121,8 +121,8 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
     expect(limiter).toHaveBeenCalledTimes(3);
   });
   it('relays only canonical GETs and returns strict projections or a bodyless daily 204', async () => {
-    expect(profile.url).toBe('https://connectapi.garmin.com/userprofile-service/userprofile');
-    expect(summary.url).toBe('https://connectapi.garmin.com/usersummary-service/usersummary/A_b-1?calendarDate=2024-02-29');
+    expect(profile.url).toBe('https://connectapi.garmin.com/userprofile-service/socialProfile');
+    expect(summary.url).toBe('https://connectapi.garmin.com/usersummary-service/usersummary/daily/A_b-1?calendarDate=2024-02-29');
     for (const [request, data] of [[profile, { profileId: 7, displayName: 'A_b-1' }],
       [summary, { calendarDate: day, totalSteps: 0 }]] as const) {
       upstream.mockResolvedValueOnce(Response.json({ ...data, private: 'secret' }));
@@ -138,7 +138,13 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
     expect(empty.headers.get('cache-control')).toBe('no-store');
   });
   it('rejects noncanonical URLs, headers and methods without fetching', async () => {
-    const urls = [summary.url + '#', summary.url + '&calendarDate=' + day, summary.url + '&x=1',
+    const urls = [
+      'https://connectapi.garmin.com/userprofile-service/userprofile',
+      'https://connectapi.garmin.com/usersummary-service/usersummary/A_b-1?calendarDate=2024-02-29',
+      profile.url.replace('socialProfile', 'socialprofile'),
+      summary.url.replace('/daily/', '/Daily/'), summary.url.replace('/daily/', '/weekly/'),
+      summary.url.replace('A_b-1?', 'A_b-1/extra?'),
+      summary.url + '#', summary.url + '&calendarDate=' + day, summary.url + '&x=1',
       summary.url.replace(day, '2023-02-29'), summary.url.replace(day, '2099-01-01'), summary.url.replace('A_b-1', 'a/b'),
       summary.url.replace('A_b-1', '%41'), profile.url + '/', profile.url.replace('.com', '.com:443'),
       profile.url.replace('.com', '.com.'), profile.url.replace('https:', 'http:'), profile.url.replace('//', '//a@'),
