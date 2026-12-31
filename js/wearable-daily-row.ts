@@ -5,12 +5,13 @@ export function createBasicWearableRow<Source extends string>(source: Source, da
   return {
     source, date: day,
     hrv_rmssd: null, hrv_sdnn: null, rhr: null,
-    hrv_day: null, hr_day: null,
+    hrv_day: null, hr_day: null, hr_avg: null,
     sleep_score: null, readiness_score: null,
     activity_score: null, steps: null,
     strain: null,
     stress_high_min: null, resilience_level: null, cardio_age: null,
     weight: null, bp_systolic: null, bp_diastolic: null,
     spo2_avg: null, body_temp_delta: null, glucose_avg: null,
+    hr_min: null, hr_max: null, stress_avg: null,
   };
 }

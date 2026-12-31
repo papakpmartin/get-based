@@ -1,6 +1,7 @@
-import { garminProfileUrl, garminSummaryUrl, isGarminDay, isGarminDisplayName, isGarminProfileId, isGarminToken,
+import { GARMIN_CONTRACT_VERSION, garminDailySummariesUrl, garminHeartRateDayUrl, garminHrvRangeUrl, garminProfileUrl, garminSleepDayUrl,
+  hasGarminSummary, isGarminDay, isGarminDisplayName, isGarminProfileId, isGarminToken,
   type GarminErrorCode } from '../shared/garmin-contract.js';
-import { isWearableAdapterAvailable } from './wearable-adapters.js';
+import { isWearableAdapterAvailable, type CanonicalWearableMetricId } from './wearable-adapters.js';
 import { createBasicWearableRow } from './wearable-daily-row.js';
 import { getProxyApiUrl } from './proxy-runtime.js';
 
@@ -144,13 +145,99 @@ export async function fetchGarminPersonalInfo(context: GarminRead) {
   return { profileId: data.profileId, displayName: data.displayName };
 }
 
-export function parseGarminDaily(day: string, data: unknown) {
-  if (!isGarminDay(day) || !object(data) || 'error' in data || 'errors' in data || data.calendarDate !== day
-      || typeof data.totalSteps !== 'number' || !Number.isSafeInteger(data.totalSteps)
-      || data.totalSteps < 0 || data.totalSteps > 200_000) throw new GarminError('invalid-response');
-  const row = createBasicWearableRow('garmin', day);
-  row.steps = data.totalSteps;
-  return row;
+type PartialMetrics = Partial<Record<CanonicalWearableMetricId, number>>;
+
+function responseRecord(value: unknown): Record<string, unknown> {
+  if (!object(value) || 'error' in value || 'errors' in value) throw new GarminError('invalid-response');
+  return value;
+}
+
+function metric(value: unknown, min: number, max: number, integer = false): number | null {
+  if (value == null) return null;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max
+      || (integer && !Number.isInteger(value))) throw new GarminError('invalid-response');
+  return value;
+}
+
+function addMetric(metrics: PartialMetrics, id: CanonicalWearableMetricId, value: number | null) {
+  if (value !== null) metrics[id] = value;
+}
+
+function durationMinutes(value: unknown): number | null {
+  const seconds = metric(value, 0, 86_400);
+  return seconds === null ? null : Math.round(seconds / 60);
+}
+
+function parseRange(payload: unknown, start: string, end: string,
+  parseDay: (record: Record<string, unknown>) => PartialMetrics) {
+  const { days } = responseRecord(payload);
+  if (!Array.isArray(days) || !isGarminDay(start) || !isGarminDay(end) || start > end) {
+    throw new GarminError('invalid-response');
+  }
+  const result = new Map<string, PartialMetrics>();
+  for (const item of days as unknown[]) {
+    const record = responseRecord(item);
+    const { calendarDate } = record;
+    if (!isGarminDay(calendarDate) || calendarDate < start || calendarDate > end || result.has(calendarDate)) {
+      throw new GarminError('invalid-response');
+    }
+    result.set(calendarDate, parseDay(record));
+  }
+  return result;
+}
+
+export function parseGarminSummaries(payload: unknown, start: string, end: string) {
+  return parseRange(payload, start, end, record => {
+    const metrics: PartialMetrics = {};
+    addMetric(metrics, 'steps', metric(record.steps, 0, 200_000, true));
+    addMetric(metrics, 'rhr', metric(record.restingHeartRate, 20, 250));
+    addMetric(metrics, 'hr_min', metric(record.minHeartRate, 20, 250));
+    addMetric(metrics, 'hr_max', metric(record.maxHeartRate, 20, 250));
+    addMetric(metrics, 'stress_avg', metric(record.avgStressLevel, 0, 100));
+    addMetric(metrics, 'stress_high_min', durationMinutes(record.highStressSeconds));
+    return metrics;
+  });
+}
+
+export function parseGarminHrvRange(payload: unknown, start: string, end: string) {
+  return parseRange(payload, start, end, record => {
+    const metrics: PartialMetrics = {};
+    addMetric(metrics, 'hrv_rmssd', metric(record.lastNightAvg, 1, 300));
+    return metrics;
+  });
+}
+
+function datedRecord(day: string, value: unknown) {
+  const record = responseRecord(value);
+  if (!isGarminDay(day) || record.calendarDate !== day) throw new GarminError('invalid-response');
+  return record;
+}
+
+export function parseGarminSleepDay(day: string, payload: unknown): PartialMetrics {
+  const { day: value } = responseRecord(payload);
+  if (value === null && isGarminDay(day)) return {};
+  const record = datedRecord(day, value);
+  const metrics: PartialMetrics = {};
+  addMetric(metrics, 'sleep_total_min', durationMinutes(record.totalSeconds));
+  addMetric(metrics, 'sleep_deep_min', durationMinutes(record.deepSeconds));
+  addMetric(metrics, 'sleep_light_min', durationMinutes(record.lightSeconds));
+  addMetric(metrics, 'sleep_rem_min', durationMinutes(record.remSeconds));
+  addMetric(metrics, 'sleep_awake_min', durationMinutes(record.awakeSeconds));
+  addMetric(metrics, 'sleep_hr_avg', metric(record.avgHeartRate, 20, 250));
+  addMetric(metrics, 'sleep_breathing_rate', metric(record.breathingRate, 4, 40));
+  addMetric(metrics, 'sleep_score', metric(record.score, 0, 100, true));
+  return metrics;
+}
+
+export function parseGarminHeartRateDay(day: string, payload: unknown): PartialMetrics {
+  const record = datedRecord(day, responseRecord(payload).day);
+  // Min/max are validated here but sourced from the summaries endpoint.
+  metric(record.minHeartRate, 20, 250);
+  metric(record.maxHeartRate, 20, 250);
+  const metrics: PartialMetrics = {};
+  addMetric(metrics, 'rhr', metric(record.restingHeartRate, 20, 250));
+  addMetric(metrics, 'hr_avg', metric(record.averageHeartRate, 20, 250));
+  return metrics;
 }
 
 export const garminToday = () => new Date().toISOString().slice(0, 10);
@@ -160,21 +247,33 @@ export function garminDays(start: string, end: string) {
       || Date.parse(end) - Date.parse(start) >= 90 * 86400000) throw new GarminError('invalid-input');
   return (Date.parse(end) - Date.parse(start)) / 86400000 + 1;
 }
+const sleepDefaults = {
+  sleep_total_min: null, sleep_deep_min: null, sleep_light_min: null, sleep_rem_min: null, sleep_awake_min: null,
+  sleep_hr_avg: null, sleep_breathing_rate: null,
+};
+type GarminDailyRow = ReturnType<typeof createBasicWearableRow<'garmin'>>
+  & Record<keyof typeof sleepDefaults, number | null>;
+
 export interface GarminRange extends GarminRead {
   accountId: number;
-  commit: (rows: ReturnType<typeof parseGarminDaily>[], last: string) => Promise<void>;
+  commit: (rows: GarminDailyRow[], last: string) => Promise<void>;
 }
 export async function fetchGarminDailyRange(context: GarminRange, start: string, end: string) {
+  if (!hasGarminSummary(GARMIN_CONTRACT_VERSION)) throw new GarminError('deployment-unavailable');
   const count = garminDays(start, end);
   const { profileId, displayName } = await fetchGarminPersonalInfo(context);
   if (profileId !== context.accountId) throw new GarminError('account-mismatch');
-  const rows = [];
-  let chunk = [];
+  // garminDays caps sync windows at 90 days, within both endpoints' 365-day limit.
+  const summaries = parseGarminSummaries(await read(garminDailySummariesUrl(start, end), context), start, end);
+  const hrv = parseGarminHrvRange(await read(garminHrvRangeUrl(start, end), context), start, end);
+  const rows: GarminDailyRow[] = [];
+  let chunk: GarminDailyRow[] = [];
   for (let i = 0; i < count; i++) {
     const day = shiftGarminDay(start, i);
-    const data = await read(garminSummaryUrl(displayName, day), context);
-    // A bodyless 204 is unresolved until Garmin confirms missing-day semantics.
-    chunk.push(parseGarminDaily(day, data));
+    const sleep = parseGarminSleepDay(day, await read(garminSleepDayUrl(displayName, day), context));
+    const heartRate = parseGarminHeartRateDay(day, await read(garminHeartRateDayUrl(displayName, day), context));
+    chunk.push({ ...createBasicWearableRow('garmin', day), ...sleepDefaults,
+      ...summaries.get(day), ...hrv.get(day), ...sleep, ...heartRate });
     if ((i + 1) % 7 === 0 || day === end) {
       context.check();
       await context.commit(chunk, day);

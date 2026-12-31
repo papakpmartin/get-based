@@ -86,12 +86,16 @@ export const CANONICAL_METRICS = {
   // and Withings naturally expose this; Oura/WHOOP/Fitbit derive it from
   // intraday or activity streams.
   hr_day:           { id: 'hr_day',           label: 'Heart rate',  sub: '☀️',        unit: 'bpm', worseWhen: 'either' },
+  hr_avg:           { id: 'hr_avg',           label: 'Heart rate',  sub: '24h avg',   unit: 'bpm', worseWhen: 'either' },
+  hr_min:           { id: 'hr_min',           label: 'Heart rate',  sub: 'min',      unit: 'bpm', worseWhen: 'either' },
+  hr_max:           { id: 'hr_max',           label: 'Heart rate',  sub: 'max',      unit: 'bpm', worseWhen: 'either' },
   sleep_score:      { id: 'sleep_score',      label: 'Sleep',       sub: 'score', unit: '',      worseWhen: 'down'   },
   readiness_score:  { id: 'readiness_score',  label: 'Readiness',   sub: 'score', unit: '',      worseWhen: 'down'   },
   activity_score:   { id: 'activity_score',   label: 'Activity',    sub: 'score', unit: '',      worseWhen: 'down'   },
   steps:            { id: 'steps',             label: 'Steps',       sub: '',      unit: '',      worseWhen: 'down'   },
   strain:           { id: 'strain',           label: 'Strain',      sub: 'day',   unit: '',      worseWhen: 'either' }, // WHOOP 0-21 Borg scale
   stress_high_min:  { id: 'stress_high_min',  label: 'Stress',      sub: 'high',  unit: 'min',   worseWhen: 'up'     },
+  stress_avg:       { id: 'stress_avg',       label: 'Stress',      sub: 'avg',   unit: '',      worseWhen: 'up'     },
   resilience_level: { id: 'resilience_level', label: 'Resilience',  sub: 'level', unit: '/5',    worseWhen: 'down'   },
   cardio_age:       { id: 'cardio_age',       label: 'Cardio age',  sub: '',      unit: 'yrs',   worseWhen: 'up'     },
   // Biometric-rooted canonicals (Withings scale/BP cuff, etc.) — these overlap
@@ -154,7 +158,7 @@ export type CanonicalWearableMetricId = keyof typeof CANONICAL_METRICS;
 // the strip entirely, hiding the hint from the exact users it's for. Keep
 // the 0s so the card renders and the hint stays reachable.
 const ZERO_IS_LEGITIMATE_METRICS = new Set([
-  'steps', 'stress_high_min', 'body_temp_delta',
+  'steps', 'stress_high_min', 'stress_avg', 'body_temp_delta',
   'sleep_snoring_min', 'sleep_awake_min',
   'activity_score',
 ]);
@@ -217,6 +221,10 @@ export const DEFAULT_METRIC_ORDER = [
   // WHOOP strain, SpO₂, nightly temperature delta, CGM glucose average).
   // Appended at the tail so existing card orders remain stable.
   'hrv_sdnn', 'strain', 'spo2_avg', 'body_temp_delta', 'glucose_avg',
+  // Garmin daily metrics go last to preserve existing card orders.
+  'hr_min', 'hr_max', 'stress_avg',
+  // Full-day heart rate has its own card, separate from the daytime companion.
+  'hr_avg',
 ];
 
 export const ADAPTERS: WearableAdapter[] = [
@@ -543,7 +551,24 @@ export const ADAPTERS: WearableAdapter[] = [
     beta: true, betaHidden: true, experimentalSelfHost: true, selfHostOnly: true, hostConfiguredOnly: true,
     privacyNotice: 'Your deployment handles sign-in. Tokens and history are encrypted on this device. Disconnect removes local access only.',
     metrics: hasGarminSummary(GARMIN_CONTRACT_VERSION)
-      ? { steps: { endpoint: 'usersummary-service/usersummary/daily', field: 'totalSteps' } } : {},
+      ? {
+        steps:                { endpoint: 'usersummary-service/v2/dailysummaries', field: 'movement.steps.value' },
+        hrv_rmssd:            { endpoint: 'hrv-service/hrv/daily', field: 'hrvSummaries.lastNightAvg' },
+        rhr:                  { endpoint: 'wellness-service/wellness/dailyHeartRate', field: 'restingHeartRate' },
+        hr_min:               { endpoint: 'usersummary-service/v2/dailysummaries', field: 'heartRate.minValue' },
+        hr_max:               { endpoint: 'usersummary-service/v2/dailysummaries', field: 'heartRate.maxValue' },
+        hr_avg:               { endpoint: 'wellness-service/wellness/dailyHeartRate', field: 'averageHeartRate' },
+        stress_avg:           { endpoint: 'usersummary-service/v2/dailysummaries', field: 'stress.avgLevel' },
+        stress_high_min:      { endpoint: 'usersummary-service/v2/dailysummaries', field: 'stress.highStressDurationInMillis' },
+        sleep_score:          { endpoint: 'wellness-service/wellness/dailySleepData', field: 'dailySleepDTO.sleepScores.overall.value' },
+        sleep_total_min:      { endpoint: 'wellness-service/wellness/dailySleepData', field: 'dailySleepDTO.sleepTimeSeconds', transform: 'sec→min' },
+        sleep_deep_min:       { endpoint: 'wellness-service/wellness/dailySleepData', field: 'dailySleepDTO.deepSleepSeconds', transform: 'sec→min' },
+        sleep_light_min:      { endpoint: 'wellness-service/wellness/dailySleepData', field: 'dailySleepDTO.lightSleepSeconds', transform: 'sec→min' },
+        sleep_rem_min:        { endpoint: 'wellness-service/wellness/dailySleepData', field: 'dailySleepDTO.remSleepSeconds', transform: 'sec→min' },
+        sleep_awake_min:      { endpoint: 'wellness-service/wellness/dailySleepData', field: 'dailySleepDTO.awakeSleepSeconds', transform: 'sec→min' },
+        sleep_hr_avg:         { endpoint: 'wellness-service/wellness/dailySleepData', field: 'dailySleepDTO.avgHeartRate' },
+        sleep_breathing_rate: { endpoint: 'wellness-service/wellness/dailySleepData', field: 'dailySleepDTO.averageRespirationValue' },
+      } : {},
   },
   {
     // Manual entry — user-authored weight/BP/pulse records treated as a

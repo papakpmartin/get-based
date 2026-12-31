@@ -9,6 +9,8 @@ import { backfillWearable, beginConnectCredentials, cancelCredentialsConnect, co
 import { countSource, getDaily, getMeta, openWearablesDB, setMeta, updateMetaVersioned } from '../js/wearables-store.js';
 import { garminBindingKey, garminCompletionKey, garminPendingKey, garminSyncKeys, markLocalWearableCredential,
   readGarminVault, replaceGarminVault, wearableCredentialGenerationKey } from '../js/wearables-credential-vault.js';
+import { garminProfileUrl } from '../shared/garmin-contract.js';
+import { garminDays, shiftGarminDay } from '../js/wearables-garmin.js';
 
 const fixture = vi.hoisted(() => ({ profile: '', data: {} as WearableProfileMutation,
   save: vi.fn(async (_id: string, _data: WearableProfileMutation) => true), notify: vi.fn() }));
@@ -18,7 +20,7 @@ vi.mock('../js/profile.js', () => ({ getActiveProfileId: () => fixture.profile,
   isActiveProfileDataOwner: (profile: string, data: unknown) => fixture.profile === profile && fixture.data === data }));
 vi.mock('../js/utils.js', () => ({ showNotification: fixture.notify, isDebugMode: () => false }));
 vi.mock('../shared/garmin-contract.js', async original => ({
-  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v1',
+  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v2',
 }));
 
 const today = '2026-04-01', cursor = 'last-sync:garmin', key = wearableCredentialGenerationKey('garmin');
@@ -28,7 +30,7 @@ const remote = vi.fn<typeof fetch>();
 const days: string[] = [];
 let profile: string, serial = 0;
 let daily: (day: string) => Response | Promise<Response>;
-const measured = (calendarDate: string) => Response.json({ calendarDate, totalSteps: 1000 });
+const measured = (calendarDate: string) => Response.json({ day: { calendarDate, restingHeartRate: 55, averageHeartRate: 70 } });
 const empty = () => new Response(null, { status: 204 });
 const meta = (name: string) => getMeta(profile, name);
 const vault = () => readGarminVault(profile);
@@ -63,10 +65,23 @@ beforeEach(() => {
     if (request.wearable_runtime_config) return Response.json({ configured: { garmin: true } });
     if (request.garmin_credentials) return Response.json(grant);
     if (typeof request.url !== 'string') throw new Error('Unexpected request');
-    const day = new URL(request.url).searchParams.get('calendarDate');
-    if (!day) return Response.json(identity);
-    days.push(day);
-    return daily(day);
+    if (request.url === garminProfileUrl()) return Response.json(identity);
+    const { pathname, searchParams } = new URL(request.url);
+    if (pathname === '/usersummary-service/v2/dailysummaries') {
+      const start = searchParams.get('startDate')!;
+      const count = garminDays(start, searchParams.get('endDate')!);
+      return Response.json({ days: Array.from({ length: count }, (_, i) => ({
+        calendarDate: shiftGarminDay(start, i), steps: 1000, minHeartRate: 45, maxHeartRate: 140, avgStressLevel: 0,
+      })) });
+    }
+    if (pathname.startsWith('/hrv-service/hrv/daily/')) return Response.json({ days: [] });
+    if (pathname.endsWith(`/dailySleepData/${identity.displayName}`)) return Response.json({ day: null });
+    if (pathname.endsWith(`/dailyHeartRate/${identity.displayName}`)) {
+      const day = searchParams.get('date')!;
+      days.push(day);
+      return daily(day);
+    }
+    throw new Error('Unexpected Garmin endpoint');
   }));
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -92,7 +107,7 @@ it('publishes only durable metadata, encrypts the vault, binding and history, th
   const result = await finalizeCredentialsConnect(handle);
   expect(result.generation).toBe(1);
   expect(await result.history).toMatchObject({ startDate: '2026-01-02', endDate: today, daysChecked: 90, rows: 90 });
-  expect(remote).toHaveBeenCalledTimes(93);
+  expect(remote).toHaveBeenCalledTimes(185);
   expect(await vault()).toMatchObject({ version: 1, accountId: 77, token: { accessToken: 'new-secret' } });
   expect(JSON.stringify([fixture.data, fixture.notify.mock.calls])).not.toMatch(/private_name|profileId|accountId|secret|password|example.test|expiresAt/);
   expect(fixture.data.wearableSummary?.sources?.garmin).toBeDefined();
@@ -101,7 +116,8 @@ it('publishes only durable metadata, encrypts the vault, binding and history, th
   const request = db.transaction('daily-metrics').objectStore('daily-metrics').get(['garmin', today]);
   const raw: unknown = await new Promise(resolve => { request.onsuccess = () => resolve(request.result); });
   expect(raw).toHaveProperty('_devicePayload'); expect(raw).not.toHaveProperty('steps');
-  expect(await getDaily(profile, 'garmin', today)).toMatchObject({ steps: 1000 });
+  expect(await getDaily(profile, 'garmin', today)).toMatchObject({ steps: 1000, rhr: 55, hr_avg: 70, hr_day: null, hr_min: 45, hr_max: 140, stress_avg: 0 });
+  expect(fixture.data.wearableSummary?.metrics?.stress_avg).toMatchObject({ primarySource: 'garmin', latest: 0 });
   expect(await syncNow('garmin')).toMatchObject({ daysChecked: 7, startDate: '2026-03-26', rows: 7 });
   expect(await countSource(profile, 'garmin')).toBe(90);
 });
@@ -243,9 +259,9 @@ it.each(['switch', 'disconnect', 'replace'])('rolls back a delayed profile save 
   expect(fixture.notify).not.toHaveBeenCalled(); expect(days).toHaveLength(0);
 });
 
-it('aborts queued commits after a new generation even on a zero-step response', async () => {
+it('aborts queued commits after a new generation even on a valid heart-rate response', async () => {
   await seed();
-  daily = async calendarDate => { await replaceGarminVault(profile, 1, 77, null, () => {}); return Response.json({ calendarDate, totalSteps: 0 }); };
+  daily = async calendarDate => { await replaceGarminVault(profile, 1, 77, null, () => {}); return measured(calendarDate); };
   await expect(backfillWearable('garmin', 1)).rejects.toThrow('disconnected');
   expect((await updateMetaVersioned(profile, key, 1, { [cursor]: {} })).saved).toBe(false);
   expect(await meta(cursor)).toBeNull(); expect(connection()?.lastSyncAt).toBe(0);
@@ -287,12 +303,12 @@ it('stops on an unresolved 204 between valid days without covering an existing r
   await seed(); await backfillWearable('garmin', 3);
   const before = await meta(cursor), freshness = connection()?.lastSyncAt;
   days.length = 0;
-  daily = calendarDate => calendarDate === '2026-03-31' ? empty() : Response.json({ calendarDate, totalSteps: 42 });
+  daily = calendarDate => calendarDate === '2026-03-31' ? empty() : Response.json({ day: { calendarDate, restingHeartRate: 42 } });
   await expect(backfillWearable('garmin', 3)).rejects.toThrow('invalid-response');
   expect(days).toEqual(['2026-03-30', '2026-03-31']);
   expect(await meta(garminPendingKey)).toMatchObject({ nextDate: '2026-03-30', rows: 0 });
   expect(await meta(cursor)).toEqual(before); expect(connection()?.lastSyncAt).toBe(freshness);
-  for (const date of days) expect(await getDaily(profile, 'garmin', date)).toMatchObject({ steps: 1000 });
+  for (const date of days) expect(await getDaily(profile, 'garmin', date)).toMatchObject({ steps: 1000, rhr: 55 });
 });
 
 it.each(['read', 'second save', 'same-ID reload'])('preserves the summary and repairs after %s failure', async fault => {

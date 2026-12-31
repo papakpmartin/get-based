@@ -1,21 +1,26 @@
+// @vitest-environment jsdom
+import { locks } from 'node:worker_threads';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as data from '../js/data.js';
 import { encryptedGetItem, encryptedSetItem } from '../js/crypto.js';
 import { state } from '../js/state.js';
 import { configureProfileRuntimeDeps, createDefaultProfileData, loadProfile, profileStorageKey, setActiveProfileId } from '../js/profile.js';
 import { queueProfileDataWrite } from '../js/profile-data-writes.js';
-import { applyGarminConfigured, getOAuthClientId, isOAuthAdapterConfigured, metricsForSources } from '../js/wearable-adapters.js';
+import { adapterById, applyGarminConfigured, getOAuthClientId, isOAuthAdapterConfigured, metricsForSources } from '../js/wearable-adapters.js';
 import { beginConnectCredentials, completeConnectCredentials, disconnectWearable, finalizeCredentialsConnect,
   loadWearableRuntimeConfig, recoverPendingWearableDisconnect, syncNow } from '../js/wearables-connect.js';
 import { readGarminVault } from '../js/wearables-credential-vault.js';
-import { getMeta, setMeta } from '../js/wearables-store.js';
-import { parseGarminDaily } from '../js/wearables-garmin.js';
+import { getMeta, setMeta, upsertDaily } from '../js/wearables-store.js';
+import { openWearableDetail } from '../js/wearables-detail-modal.js';
+import { parseGarminHeartRateDay, parseGarminSummaries } from '../js/wearables-garmin.js';
 import { computeWearableSummary } from '../js/wearables-summary-model.js';
 import { renderWearableStrip } from '../js/wearables.js';
 
 vi.mock('../shared/garmin-contract.js', async original => ({
-  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v1',
+  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v2',
 }));
+
+Object.defineProperty(navigator, 'locks', { value: locks, configurable: true });
 
 let serial = 0, a: string, b: string;
 const key = (profile: string) => profileStorageKey(profile, 'imported');
@@ -34,7 +39,7 @@ beforeEach(async () => {
   await loadProfile(a);
   return () => { configureProfileRuntimeDeps(previous); };
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it('blocks Garmin operations with a foreign selector and during the real ID-before-data handoff', async () => {
   const journal = 'pending-profile-disconnect:v1:garmin';
@@ -100,10 +105,47 @@ it('caches a redirected pre-Garmin OAuth config across Settings and scheduler ca
   expect(getOAuthClientId('google_health')).toBe('legacy-id'); expect(isOAuthAdapterConfigured('google_health')).toBe(true);
 });
 
-it('advertises only steps and renders a Garmin-only strip from a finalized sample', () => {
+it('renders the Garmin-only full-day mean in the strip without supplying a daytime companion', async () => {
   const day = '2026-01-01';
-  const sample = parseGarminDaily(day, { calendarDate: day, totalSteps: 4321 });
+  const summaries = parseGarminSummaries({ days: [{ calendarDate: day, steps: 4321, minHeartRate: 45, maxHeartRate: 150, avgStressLevel: 0 }] }, day, day);
+  const heartRate = parseGarminHeartRateDay(day, { day: { calendarDate: day, restingHeartRate: 55, averageHeartRate: 70 } });
+  const sample = { source: 'garmin', date: day, ...summaries.get(day), ...heartRate };
+  await upsertDaily(a, sample);
   state.importedData.wearableSummary = computeWearableSummary({ garmin: [sample] }, { garmin: {} }, {}, '2026-01-02');
-  expect(metricsForSources(['garmin'])).toEqual(['steps']);
-  expect(renderWearableStrip()).toContain('data-wearable-metric="steps"');
+  expect(metricsForSources(['garmin'])).toEqual(['hrv_rmssd', 'rhr', 'sleep_score', 'steps', 'stress_high_min',
+    'sleep_total_min', 'sleep_deep_min', 'sleep_light_min', 'sleep_rem_min', 'sleep_awake_min', 'sleep_hr_avg', 'sleep_breathing_rate',
+    'hr_min', 'hr_max', 'stress_avg', 'hr_avg']);
+  const summariesEndpoint = 'usersummary-service/v2/dailysummaries';
+  const heartRateEndpoint = 'wellness-service/wellness/dailyHeartRate';
+  const sleepEndpoint = 'wellness-service/wellness/dailySleepData';
+  expect(adapterById('garmin')?.metrics).toEqual({
+    steps: { endpoint: summariesEndpoint, field: 'movement.steps.value' },
+    hrv_rmssd: { endpoint: 'hrv-service/hrv/daily', field: 'hrvSummaries.lastNightAvg' },
+    rhr: { endpoint: heartRateEndpoint, field: 'restingHeartRate' },
+    hr_min: { endpoint: summariesEndpoint, field: 'heartRate.minValue' },
+    hr_max: { endpoint: summariesEndpoint, field: 'heartRate.maxValue' },
+    hr_avg: { endpoint: heartRateEndpoint, field: 'averageHeartRate' },
+    stress_avg: { endpoint: summariesEndpoint, field: 'stress.avgLevel' },
+    stress_high_min: { endpoint: summariesEndpoint, field: 'stress.highStressDurationInMillis' },
+    sleep_score: { endpoint: sleepEndpoint, field: 'dailySleepDTO.sleepScores.overall.value' },
+    sleep_total_min: { endpoint: sleepEndpoint, field: 'dailySleepDTO.sleepTimeSeconds', transform: 'sec→min' },
+    sleep_deep_min: { endpoint: sleepEndpoint, field: 'dailySleepDTO.deepSleepSeconds', transform: 'sec→min' },
+    sleep_light_min: { endpoint: sleepEndpoint, field: 'dailySleepDTO.lightSleepSeconds', transform: 'sec→min' },
+    sleep_rem_min: { endpoint: sleepEndpoint, field: 'dailySleepDTO.remSleepSeconds', transform: 'sec→min' },
+    sleep_awake_min: { endpoint: sleepEndpoint, field: 'dailySleepDTO.awakeSleepSeconds', transform: 'sec→min' },
+    sleep_hr_avg: { endpoint: sleepEndpoint, field: 'dailySleepDTO.avgHeartRate' },
+    sleep_breathing_rate: { endpoint: sleepEndpoint, field: 'dailySleepDTO.averageRespirationValue' },
+  });
+  expect(state.importedData.wearableSummary.metrics).not.toHaveProperty('hr_day');
+  document.body.innerHTML = '<div id="modal-overlay" class="modal-overlay"><div id="detail-modal" class="modal"></div></div>' + renderWearableStrip();
+  for (const id of ['steps', 'hr_min', 'hr_max', 'stress_avg']) expect(document.querySelector(`[data-wearable-metric="${id}"]`)).not.toBeNull();
+  expect(document.querySelector('[data-wearable-metric="hr_day"]')).toBeNull();
+  const averageCard = document.querySelector('[data-wearable-metric="hr_avg"]');
+  expect(averageCard?.textContent).toContain('24h avg');
+  expect(averageCard?.textContent).toMatch(/70\s*bpm/);
+  await openWearableDetail('rhr');
+  const detail = document.getElementById('detail-modal')?.textContent;
+  expect(detail).toContain('55 bpm');
+  expect(detail).not.toContain('Daytime HR (latest)');
+  expect(detail).not.toContain('70 bpm');
 });

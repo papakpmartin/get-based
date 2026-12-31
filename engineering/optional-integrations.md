@@ -88,11 +88,24 @@ server is still a separate recipient of whatever is sent to it.
 
 `GARMIN_CONTRACT_VERSION` in `shared/garmin-contract.ts` must stay `disabled`
 until Garmin authorizes the SSO and data contract, sanitized device fixtures
-confirm daily steps (including dates, measured zero and missing days), and a
-human accepts the deployment and sign-in flows. No metrics are published.
-Environment variables alone cannot enable Garmin. The candidate `summary-v1`
-contract advertises steps only. A daily HTTP 204 is unresolved: the current
-chunk stays pending and neither the cursor nor profile freshness advances.
+confirm the metric projections (including dates, measured zero and missing
+data), and a human accepts the deployment and sign-in flows. No metrics are
+published while disabled. Environment variables alone cannot enable Garmin.
+
+Only `summary-v2` can enable the integration. The candidate client advertises steps,
+overnight HRV, resting, minimum, maximum and daily-average heart rate, sleep total/deep/light/REM/awake
+minutes, sleep score, average sleep heart rate and sleep breathing rate, average
+stress and high-stress minutes. The daily heart-rate average uses all available
+samples and appears as `24h avg`. The relay still supports the legacy steps
+response at `usersummary-service/usersummary/daily` when enabled.
+
+Each import window checks the account through `userprofile-service/socialProfile`,
+fetches `usersummary-service/v2/dailysummaries` and `hrv-service/hrv/daily` by
+date range, then reads `wellness-service/wellness/dailySleepData` and
+`wellness-service/wellness/dailyHeartRate` per day. Each ranged request supports
+up to 365 inclusive days; the client uses windows of up to 90 days. Null metrics
+are treated as missing. A bodyless HTTP 204 is invalid for these data requests:
+the current chunk stays pending and neither the cursor nor profile freshness advances.
 
 - **Deployment:** after building, run `node server/compat-proxy-server.js` as
   one persistent process behind your HTTPS reverse proxy at same-origin
@@ -125,8 +138,8 @@ chunk stays pending and neither the cursor nor profile freshness advances.
    Permanent HTTP failures and invalid response contracts stop the import
    without an automatic retry.
 - **Limits:** the browser serializes Garmin requests across tabs per origin,
-  starting at most one per second. A 90-day pass needs 91 reads including the
-  profile. Relay limits are shared (default 300 requests per 60 seconds).
+   starting at most one per second. A 90-day pass needs 183 reads: one profile,
+   two ranges and two reads per day. Relay limits are shared (default 300 requests per 60 seconds).
   HTTP 429 stops the run; wait for `Retry-After` or 60 seconds if absent.
 
 ### Test a report source without Paperless

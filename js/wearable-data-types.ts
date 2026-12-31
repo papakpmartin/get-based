@@ -17,5 +17,6 @@ export type WearableQueryConstructor = new (params: WearableQuery) => URLSearchP
 
 export type BasicWearableMetric = 'hrv_rmssd' | 'hrv_sdnn' | 'rhr' | 'hrv_day' | 'hr_day' | 'sleep_score'
   | 'readiness_score' | 'activity_score' | 'steps' | 'strain' | 'stress_high_min' | 'resilience_level'
-  | 'cardio_age' | 'weight' | 'bp_systolic' | 'bp_diastolic' | 'spo2_avg' | 'body_temp_delta' | 'glucose_avg';
+  | 'cardio_age' | 'weight' | 'bp_systolic' | 'bp_diastolic' | 'spo2_avg' | 'body_temp_delta' | 'glucose_avg'
+  | 'hr_min' | 'hr_max' | 'stress_avg' | 'hr_avg';
 export type BasicWearableDailyRow<Source extends string> = WearableDailyRow<Source, BasicWearableMetric>;

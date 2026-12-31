@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { validateGarminDataRequest } from '../lib/proxy-policy.js';
 import { applyGarminConfigured, isWearableAdapterAvailable, visibleAdapters, _resetOAuthOverrides } from '../js/wearable-adapters.js';
-import { fetchGarminDailyRange, fetchGarminPersonalInfo, garminDays, parseGarminDaily, type GarminRange } from '../js/wearables-garmin.js';
+import { garminDailySummariesUrl, garminHeartRateDayUrl, garminHrvRangeUrl, garminProfileUrl, garminSleepDayUrl } from '../shared/garmin-contract.js';
+import { fetchGarminDailyRange, fetchGarminPersonalInfo, garminDays, parseGarminHeartRateDay, parseGarminHrvRange,
+  parseGarminSleepDay, parseGarminSummaries, shiftGarminDay, type GarminRange } from '../js/wearables-garmin.js';
 
 vi.mock('../shared/garmin-contract.js', async original => ({
-  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v1',
+  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v2',
 }));
 const day = '2024-02-29';
 const identity = { profileId: 7, displayName: 'User-1' };
@@ -38,19 +40,53 @@ it('requires strict self-host capability, durable pacing storage and locks even 
   expect(remote).not.toHaveBeenCalled();
 });
 
-it('accepts measured zero and the upper bound, never mapping unapproved metrics', () => {
-  for (const totalSteps of [0, 200000]) {
-    const { steps, source, date, ...other } = parseGarminDaily(day, { calendarDate: day, totalSteps,
-      bodyBatteryDelta: 33, temperatureDeviation: 1, hrvSummary: { lastNightAvg: 42, weeklyAvg: 44 },
-      dailySleepDTO: { sleepTimeSeconds: 100, timeInBedSeconds: 500, deepSleepSeconds: 10, awakeSleepSeconds: 0,
-        sleepScores: { overall: { value: 80 } } }, readiness: [{ score: 2 }], activities: [{ steps: 7, averageHR: 100 }] });
-    expect({ source, date, steps }).toEqual({ source: 'garmin', date: day, steps: totalSteps });
-    expect(Object.values(other).every(value => value === null)).toBe(true);
+it('accepts null and absent metrics, measured zeros and boundary values without mapping extra fields', () => {
+  for (const steps of [0, 200_000]) {
+    expect(parseGarminSummaries({ days: [{ calendarDate: day, steps, highStressSeconds: 0, avgStressLevel: 0,
+      restingHeartRate: null, bodyBatteryDelta: 33, temperatureDeviation: 1, hrvSummary: { lastNightAvg: 42 },
+      dailySleepDTO: { sleepTimeSeconds: 100 }, readiness: [{ score: 2 }], activities: [{ steps: 7, averageHR: 100 }],
+    }] }, day, day)).toEqual(new Map([[day, { steps, stress_avg: 0, stress_high_min: 0 }]]));
   }
-  for (const value of [null, {}, [], [{ calendarDate: day, totalSteps: 3 }], { readiness: 4 }, { weeklyAvg: 4 },
-    { activities: [{ date: '2024-01-01', steps: 10 }] }, { calendarDate: '2024-02-28', totalSteps: 7 },
-    { calendarDate: day, totalSteps: 7, error: true }, ...[null, undefined, true, '1', -1, NaN, Infinity, 1.1, 200001, 2 ** 53]
-      .map(totalSteps => ({ calendarDate: day, totalSteps }))]) expect(() => parseGarminDaily(day, value)).toThrow('invalid-response');
+  expect(parseGarminHrvRange({ days: [{ calendarDate: day, lastNightAvg: null }, { calendarDate: '2024-03-01' }] }, day, '2024-03-01'))
+    .toEqual(new Map([[day, {}], ['2024-03-01', {}]]));
+  expect(parseGarminSleepDay(day, { day: null })).toEqual({});
+  expect(parseGarminSleepDay(day, { day: { calendarDate: day, totalSeconds: null, awakeSeconds: 0 } })).toEqual({ sleep_awake_min: 0 });
+  expect(parseGarminHeartRateDay(day, { day: { calendarDate: day, averageHeartRate: null } })).toEqual({});
+});
+
+it('rejects malformed ranges, invalid dates and nonnumeric or out-of-range metrics', () => {
+  const dated = { calendarDate: day };
+  for (const parse of [parseGarminSummaries, parseGarminHrvRange]) {
+    for (const payload of [null, {}, [], [dated], { days: null }, { days: {} }, { days: [null] }, { days: [{}] },
+      { days: [dated, dated] }, { days: [], error: true }, { days: [{ ...dated, errors: [] }] },
+      ...['2024-02-30', '2024-02-28', '2024-03-01'].map(calendarDate => ({ days: [{ calendarDate }] }))]) {
+      expect(() => parse(payload, day, day)).toThrow('invalid-response');
+    }
+  }
+  for (const invalid of [...[true, '1', -1, NaN, Infinity, 1.1, 200_001, 2 ** 53].map(steps => ({ steps })),
+    { restingHeartRate: 19 }, { minHeartRate: '40' }, { maxHeartRate: 251 }, { avgStressLevel: 101 }, { highStressSeconds: 86_401 }]) {
+    expect(() => parseGarminSummaries({ days: [{ ...dated, ...invalid }] }, day, day)).toThrow('invalid-response');
+  }
+  for (const lastNightAvg of ['60', 0, 301, NaN]) {
+    expect(() => parseGarminHrvRange({ days: [{ ...dated, lastNightAvg }] }, day, day)).toThrow('invalid-response');
+  }
+});
+
+it('rejects malformed day envelopes, wrong dates and invalid sleep or heart-rate metrics', () => {
+  const dated = { calendarDate: day };
+  for (const parse of [parseGarminSleepDay, parseGarminHeartRateDay]) {
+    for (const payload of [null, [], {}, { day: [] }, { day: {} }, { day: { calendarDate: '2024-02-28' } }, { day: dated, error: true }]) {
+      expect(() => parse(day, payload)).toThrow('invalid-response');
+    }
+  }
+  for (const invalid of [{ totalSeconds: -1 }, { deepSeconds: '60' }, { lightSeconds: 86_401 }, { remSeconds: NaN },
+    { awakeSeconds: Infinity }, { avgHeartRate: 251 }, { breathingRate: 3 }, { score: 101 }, { score: 81.5 }]) {
+    expect(() => parseGarminSleepDay(day, { day: { ...dated, ...invalid } })).toThrow('invalid-response');
+  }
+  expect(() => parseGarminHeartRateDay(day, { day: null })).toThrow('invalid-response');
+  for (const invalid of [{ restingHeartRate: 0 }, { averageHeartRate: '60' }, { minHeartRate: 19 }, { maxHeartRate: 251 }]) {
+    expect(() => parseGarminHeartRateDay(day, { day: { ...dated, ...invalid } })).toThrow('invalid-response');
+  }
 });
 
 it('checks UTC round trips, leap days, DST, future, order and inclusive bounds before any read', async () => {
@@ -62,7 +98,10 @@ it('checks UTC round trips, leap days, DST, future, order and inclusive bounds b
   expect(remote).not.toHaveBeenCalled();
 });
 
-it('uses only 91 policy-valid paced reads for 90 measured days including zero steps', async () => {
+it('uses two ranged reads and paced daily reads for a 90-day backfill, merging metrics and committing weekly', async () => {
+  const start = '2024-01-01', end = '2024-03-30';
+  const dates = Array.from({ length: 90 }, (_, i) => shiftGarminDay(start, i));
+  const requests: string[] = [];
   const starts: number[] = [];
   remote.mockImplementation(async (url, init) => {
     starts.push(Date.now());
@@ -72,34 +111,98 @@ it('uses only 91 policy-valid paced reads for 90 measured days including zero st
     expect(body.headers).toEqual({ Accept: 'application/json', Authorization: 'Bearer synthetic' });
     const result = validateGarminDataRequest(body);
     if (!result.ok) throw new Error('Policy rejected');
-    if (!result.day) return Response.json(identity);
-    return Response.json({ calendarDate: result.day, totalSteps: 0 });
+    requests.push(result.url);
+    switch (result.kind) {
+      case 'profile': return Response.json(identity);
+      case 'summaries-range': return Response.json({ days: [
+        { calendarDate: day, steps: 0, restingHeartRate: 56, minHeartRate: 42, maxHeartRate: 163, avgStressLevel: 32.5, highStressSeconds: 510 },
+        { calendarDate: start, restingHeartRate: 59, steps: null },
+      ] });
+      case 'hrv-range': return Response.json({ days: [{ calendarDate: day, lastNightAvg: 46.2 }, { calendarDate: start, lastNightAvg: null }] });
+      case 'sleep-day': return Response.json({ day: result.day === day ? { calendarDate: day, totalSeconds: 25_230,
+        deepSeconds: 3600, lightSeconds: 15_540, remSeconds: 6090, awakeSeconds: 0, avgHeartRate: 51.5, breathingRate: 13.6, score: 91 } : null });
+      case 'heart-rate-day': return Response.json({ day: result.day === day ? { calendarDate: day, restingHeartRate: 52,
+        averageHeartRate: 65.2, minHeartRate: 43, maxHeartRate: 160 } : { calendarDate: result.day, restingHeartRate: null } });
+      default: throw new Error('Unexpected Garmin endpoint');
+    }
   });
   const ctx = context();
-  const pending = fetchGarminDailyRange(ctx, '2024-01-01', '2024-03-30');
-  await vi.advanceTimersByTimeAsync(91000);
+  const pending = fetchGarminDailyRange(ctx, start, end);
+  await vi.advanceTimersByTimeAsync(183_000);
   const rows = await pending;
   expect(rows).toHaveLength(90);
-  expect(rows.find(r => r.date === day)?.steps).toBe(0);
-  expect(rows.at(-1)?.date).toBe('2024-03-30');
+  expect(rows.find(r => r.date === day)).toMatchObject({ source: 'garmin', date: day, steps: 0, rhr: 52, hr_min: 42, hr_max: 163,
+    hr_avg: 65.2, hr_day: null, stress_avg: 32.5, stress_high_min: 9, hrv_rmssd: 46.2, sleep_total_min: 421, sleep_deep_min: 60,
+    sleep_light_min: 259, sleep_rem_min: 102, sleep_awake_min: 0, sleep_hr_avg: 51.5, sleep_breathing_rate: 13.6, sleep_score: 91 });
+  expect(rows[0]).toMatchObject({ date: start, rhr: 59, steps: null, hrv_rmssd: null, sleep_score: null, hr_avg: null });
+  const { source, date, ...metrics } = rows.at(-1)!;
+  expect({ source, date }).toEqual({ source: 'garmin', date: end });
+  expect(Object.values(metrics).every(value => value === null)).toBe(true);
   expect(ctx.commit).toHaveBeenCalledTimes(13);
-  expect(starts).toHaveLength(91);
+  for (let offset = 0; offset < rows.length; offset += 7) {
+    const chunk = rows.slice(offset, offset + 7);
+    expect(ctx.commit).toHaveBeenNthCalledWith(offset / 7 + 1, chunk, chunk.at(-1)!.date);
+  }
+  expect(requests).toEqual([garminProfileUrl(), garminDailySummariesUrl(start, end), garminHrvRangeUrl(start, end),
+    ...dates.flatMap(date => [garminSleepDayUrl(identity.displayName, date), garminHeartRateDayUrl(identity.displayName, date)])]);
+  expect(starts).toHaveLength(183);
   expect(starts.every((t, i) => !i || t - starts[i - 1]! >= 1000)).toBe(true);
 });
 
-it('rejects empty or mismatched identity, and malformed daily successes without retries', async () => {
+it('rejects invalid or mismatched identity before making data requests', async () => {
   for (const bad of [new Response(null, { status: 204 }), Response.json({}), Response.json({ ...identity, displayName: '..' }),
-    Response.json({ ...identity, profileId: 8 }), Response.json({ ...identity, profileId: '7' })]) {
+    Response.json({ ...identity, profileId: '7' })]) {
     localStorage.clear(); remote.mockResolvedValueOnce(bad);
-    await expect(fetchGarminDailyRange(context(), day, day)).rejects.toThrow(/invalid-response|account-mismatch/);
+    await expect(fetchGarminDailyRange(context(), day, day)).rejects.toMatchObject({ code: 'invalid-response' });
   }
-  for (const bad of [new Response('<html>'), new Response(''), Response.json(null), Response.json([]), Response.json({})]) {
+  localStorage.clear(); remote.mockResolvedValueOnce(Response.json({ ...identity, profileId: 8 }));
+  await expect(fetchGarminDailyRange(context(), day, day)).rejects.toMatchObject({ code: 'account-mismatch' });
+  expect(remote.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).url)).toEqual(Array(5).fill(garminProfileUrl()));
+});
+
+it('rejects malformed data successes without retries or commits', async () => {
+  for (const bad of [new Response('<html>'), new Response(''), new Response(null, { status: 204 }), Response.json(null), Response.json([]), Response.json({})]) {
     localStorage.clear(); remote.mockResolvedValueOnce(Response.json(identity)).mockResolvedValueOnce(bad);
-    const rejection = expect(fetchGarminDailyRange(context(), day, day)).rejects.toThrow('invalid-response');
+    const ctx = context();
+    const rejection = expect(fetchGarminDailyRange(ctx, day, day)).rejects.toMatchObject({ code: 'invalid-response' });
     await vi.advanceTimersByTimeAsync(1500);
     await rejection;
+    expect(ctx.commit).not.toHaveBeenCalled();
+    expect(ctx.retries).toBe(3);
   }
-  expect(remote).toHaveBeenCalledTimes(15);
+  expect(remote).toHaveBeenCalledTimes(12);
+});
+
+it('retries only the rejected range request with the replacement token', async () => {
+  remote.mockResolvedValueOnce(Response.json(identity))
+    .mockResolvedValueOnce(Response.json({ days: [] }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ days: [{ calendarDate: day, lastNightAvg: 65 }] }))
+    .mockResolvedValueOnce(Response.json({ day: null }))
+    .mockResolvedValueOnce(Response.json({ day: { calendarDate: day } }));
+  let currentToken = 'first';
+  const token = vi.fn(async (rejected?: string) => {
+    if (rejected === 'first') currentToken = 'second';
+    return currentToken;
+  });
+  const ctx = { ...context(), token };
+  const pending = fetchGarminDailyRange(ctx, day, day);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(await pending).toMatchObject([{ hrv_rmssd: 65 }]);
+  expect(token).toHaveBeenNthCalledWith(4, 'first');
+  expect(remote.mock.calls.map(([, init]) => {
+    const { url, headers } = JSON.parse(String(init?.body));
+    return [url, headers.Authorization];
+  })).toEqual([
+    [garminProfileUrl(), 'Bearer first'],
+    [garminDailySummariesUrl(day, day), 'Bearer first'],
+    [garminHrvRangeUrl(day, day), 'Bearer first'],
+    [garminHrvRangeUrl(day, day), 'Bearer second'],
+    [garminSleepDayUrl(identity.displayName, day), 'Bearer second'],
+    [garminHeartRateDayUrl(identity.displayName, day), 'Bearer second'],
+  ]);
+  expect(ctx.retries).toBe(3);
+  expect(ctx.commit).toHaveBeenCalledOnce();
 });
 
 it('stops queued callers on a shared relay cooldown, then supports cancellation during pacing', async () => {

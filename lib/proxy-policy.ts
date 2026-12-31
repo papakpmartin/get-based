@@ -1,5 +1,8 @@
 // Shared proxy safety policy for Vercel, the standalone Node relay, and local development.
-import { garminProfileUrl, garminSummaryUrl, isGarminDay, isGarminDisplayName, isGarminToken } from '../shared/garmin-contract.js';
+import {
+  garminDailySummariesUrl, garminHeartRateDayUrl, garminHrvRangeUrl, garminProfileUrl, garminSleepDayUrl,
+  garminSummaryUrl, isGarminDay, isGarminDisplayName, isGarminToken,
+} from '../shared/garmin-contract.js';
 
 export interface ProxyCaller { url: string; headers: Pick<Headers, 'get'> }
 export type ProxyRelayRequest = ProxyCaller & Pick<Request, 'signal'>;
@@ -34,6 +37,9 @@ export const PROXY_ALLOWED_URL_PREFIXES = [
   'https://oauth2.googleapis.com/',
   'https://connectapi.garmin.com/userprofile-service/',
   'https://connectapi.garmin.com/usersummary-service/',
+  'https://connectapi.garmin.com/hrv-service/hrv/daily/',
+  'https://connectapi.garmin.com/wellness-service/wellness/dailySleepData/',
+  'https://connectapi.garmin.com/wellness-service/wellness/dailyHeartRate/',
 ];
 
 export const PROXY_ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT']);
@@ -320,9 +326,13 @@ export function isGarminServiceUrl(value: unknown): boolean {
   } catch { return false; }
 }
 
-export function validateGarminDataRequest(payload: Record<string, unknown>): ProxyValidation<{
-  url: string; headers: Record<string, string>; day: string | null;
-}> {
+type GarminDataTarget =
+  | { kind: 'profile' | 'summaries-range' | 'hrv-range'; day: null }
+  | { kind: 'summary-day' | 'sleep-day' | 'heart-rate-day'; day: string };
+
+export function validateGarminDataRequest(payload: Record<string, unknown>): ProxyValidation<
+  { url: string; headers: Record<string, string> } & GarminDataTarget
+> {
   const invalid = { ok: false, error: 'Invalid Garmin data request' } as const;
   const { url, headers, method } = payload;
   if (Object.keys(payload).length !== 3 || method !== 'GET' || !isAllowedProxyUrl(url)
@@ -332,13 +342,36 @@ export function validateGarminDataRequest(payload: Record<string, unknown>): Pro
   if (!safe.ok || safe.headers.Accept !== 'application/json' || !safe.headers.Authorization?.startsWith('Bearer ')
       || !isGarminToken(safe.headers.Authorization.slice(7)) || !Object.hasOwn(headers, 'Accept')
       || !Object.hasOwn(headers, 'Authorization')) return invalid;
-  if (url === garminProfileUrl()) return { ok: true, url, headers: safe.headers, day: null };
-  const parsed = new URL(url);
-  const day = parsed.searchParams.get('calendarDate');
-  const name = parsed.pathname.split('/').at(-1);
-  if (!isGarminDisplayName(name) || !isGarminDay(day) || day > new Date().toISOString().slice(0, 10)
-      || url !== garminSummaryUrl(name, day)) return invalid;
-  return { ok: true, url, headers: safe.headers, day };
+  const request = { ok: true, url, headers: safe.headers } as const;
+  if (url === garminProfileUrl()) return { ...request, kind: 'profile', day: null };
+  const today = new Date().toISOString().slice(0, 10);
+  const { pathname, searchParams } = new URL(url);
+  const hrvRange = /^\/hrv-service\/hrv\/daily\/([^/]+)\/([^/]+)$/.exec(pathname);
+  try {
+    if (pathname === '/usersummary-service/v2/dailysummaries') {
+      const start = searchParams.get('startDate') ?? '';
+      const end = searchParams.get('endDate') ?? '';
+      return end <= today && url === garminDailySummariesUrl(start, end) ? { ...request, kind: 'summaries-range', day: null } : invalid;
+    }
+    if (hrvRange) {
+      const end = hrvRange[2]!;
+      return end <= today && url === garminHrvRangeUrl(hrvRange[1]!, end) ? { ...request, kind: 'hrv-range', day: null } : invalid;
+    }
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return invalid;
+  }
+  const name = pathname.split('/').at(-1);
+  if (!isGarminDisplayName(name)) return invalid;
+  const calendarDate = searchParams.get('calendarDate');
+  if (isGarminDay(calendarDate) && calendarDate <= today && url === garminSummaryUrl(name, calendarDate)) {
+    return { ...request, kind: 'summary-day', day: calendarDate };
+  }
+  const day = searchParams.get('date');
+  if (!isGarminDay(day) || day > today) return invalid;
+  if (url === garminSleepDayUrl(name, day)) return { ...request, kind: 'sleep-day', day };
+  if (url === garminHeartRateDayUrl(name, day)) return { ...request, kind: 'heart-rate-day', day };
+  return invalid;
 }
 
 export function normalizeProxyMethod(method: unknown) {

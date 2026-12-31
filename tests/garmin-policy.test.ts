@@ -7,14 +7,17 @@ import { handleDevApiProxy } from '../lib/dev-api-proxy.js';
 import { fetchWithPinnedProxyDns } from '../lib/proxy-network.js';
 import { validateGarminDataRequest } from '../lib/proxy-policy.js';
 import { enforceProxyRateLimit } from '../lib/proxy-rate-limit.js';
-import { GARMIN_SERVICE_URL, garminProfileUrl, garminSummaryUrl } from '../shared/garmin-contract.js';
+import {
+  GARMIN_SERVICE_URL, garminDailySummariesUrl, garminHeartRateDayUrl, garminHrvRangeUrl, garminProfileUrl,
+  garminSleepDayUrl, garminSummaryUrl, hasGarminSummary, type GarminContractVersion,
+} from '../shared/garmin-contract.js';
 import { applyGarminConfigured } from '../js/wearable-adapters.js';
 import { fetchGarminDailyRange } from '../js/wearables-garmin.js';
 
-const gate = vi.hoisted(() => ({ reviewed: true }));
+const gate = vi.hoisted(() => ({ reviewed: true, version: 'summary-v2' as GarminContractVersion }));
 vi.mock('../shared/garmin-contract.js', async original => {
   const contract = await original<typeof import('../shared/garmin-contract.js')>();
-  return { ...contract, get GARMIN_CONTRACT_VERSION() { return gate.reviewed ? 'summary-v1' : contract.GARMIN_CONTRACT_VERSION; } };
+  return { ...contract, get GARMIN_CONTRACT_VERSION() { return gate.reviewed ? gate.version : contract.GARMIN_CONTRACT_VERSION; } };
 });
 vi.mock('../lib/proxy-network.js', () => ({ fetchWithPinnedProxyDns: vi.fn() }));
 vi.mock('../lib/proxy-rate-limit.js', () => ({ enforceProxyRateLimit: vi.fn(), getProxyRateLimitSubject: () => 'local' }));
@@ -29,7 +32,13 @@ const config = { wearable_runtime_config: true };
 const headers = { Accept: 'application/json', Authorization: 'Bearer synthetic' };
 const profile = { url: garminProfileUrl(), method: 'GET', headers };
 const day = '2024-02-29';
+const startDay = '2024-02-28';
+const today = '2026-12-01';
 const summary = { ...profile, url: garminSummaryUrl('A_b-1', day) };
+const summaries = { ...profile, url: garminDailySummariesUrl(startDay, day) };
+const hrv = { ...profile, url: garminHrvRangeUrl(startDay, day) };
+const sleep = { ...profile, url: garminSleepDayUrl('A_b-1', day) };
+const heartRate = { ...profile, url: garminHeartRateDayUrl('A_b-1', day) };
 const local = 'http://localhost:8080';
 function prod(payload: unknown, host = local, origin = host) {
   return handler(new Request(`${host}/api/proxy`, { method: 'POST', headers: { origin }, body: JSON.stringify(payload) }));
@@ -50,17 +59,88 @@ function dev(payload: unknown, host = local, origin = host): Promise<Response> {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-01T00:00:00Z') });
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${today}T00:00:00Z`) });
   for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
   vi.stubEnv('GETBASED_OPERATED_RELAY', '');
   vi.stubEnv('VERCEL_PROJECT_PRODUCTION_URL', '');
   gate.reviewed = true;
+  gate.version = 'summary-v2';
   upstream.mockReset();
   limiter.mockReset().mockResolvedValue({ limited: false, retryAfterSeconds: 0, scope: 'instance' });
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
+describe('Garmin contract', () => {
+  it('recognizes only summary-v2 at runtime', () => {
+    expect(hasGarminSummary('summary-v2')).toBe(true);
+    for (const version of ['disabled', 'summary-v1', 'summary-v3', undefined, 2, ['summary-v2']]) {
+      expect(hasGarminSummary(version as GarminContractVersion)).toBe(false);
+    }
+  });
+  it('builds canonical range URLs and permits exactly 365 inclusive days', () => {
+    expect(garminDailySummariesUrl('2024-01-01', '2024-12-30')).toBe(
+      'https://connectapi.garmin.com/usersummary-service/v2/dailysummaries?startDate=2024-01-01&endDate=2024-12-30');
+    expect(garminHrvRangeUrl('2024-01-01', '2024-12-30')).toBe('https://connectapi.garmin.com/hrv-service/hrv/daily/2024-01-01/2024-12-30');
+    for (const build of [garminDailySummariesUrl, garminHrvRangeUrl]) {
+      expect(() => build(day, day)).not.toThrow();
+      for (const [start, end] of [[day, startDay], ['2024-01-01', '2024-12-31'], ['2023-02-29', day], [startDay, '2024-02-30']] as const) {
+        expect(() => build(start, end)).toThrow(new RangeError('Invalid Garmin day range'));
+      }
+    }
+  });
+  it('builds canonical wellness URLs with a validated display-name segment', () => {
+    expect(sleep.url).toBe('https://connectapi.garmin.com/wellness-service/wellness/dailySleepData/A_b-1?date=2024-02-29&nonSleepBufferMinutes=60');
+    expect(heartRate.url).toBe('https://connectapi.garmin.com/wellness-service/wellness/dailyHeartRate/A_b-1?date=2024-02-29');
+    for (const build of [garminSleepDayUrl, garminHeartRateDayUrl]) {
+      expect(() => build('A_b-1', '2023-02-29')).toThrow(RangeError);
+      for (const name of ['A/B', 'A B', 'A%2FB', '%41_b-1', '']) expect(() => build(name, day)).toThrow(RangeError);
+    }
+  });
+  it('rejects Garmin endpoint paths on other hosts', () => {
+    for (const { url } of [summaries, hrv, sleep, heartRate]) {
+      expect(validateGarminDataRequest({ ...profile, url: url.replace('connectapi.garmin.com', 'other.example') }).ok).toBe(false);
+    }
+  });
+});
+
+it.each(['disabled', 'summary-v1', 'summary-v2'] as const)('gates adapter metadata and client reads for %s', async version => {
+  gate.version = version;
+  vi.resetModules();
+  const { adapterById, applyGarminConfigured } = await import('../js/wearable-adapters.js');
+  const { fetchGarminDailyRange } = await import('../js/wearables-garmin.js');
+  localStorage.clear();
+  applyGarminConfigured(true);
+  const enabled = version === 'summary-v2';
+  const metadata = adapterById('garmin')?.metrics;
+  if (enabled) expect(metadata).toHaveProperty('hr_avg');
+  else expect(metadata).toEqual({});
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({ profileId: 8, displayName: 'A_b-1' }));
+  vi.stubGlobal('fetch', fetch);
+  const context = { signal: new AbortController().signal, retries: 0, token: async () => 'synthetic', check: () => {},
+    accountId: 7, commit: vi.fn(async () => {}) };
+  await expect(fetchGarminDailyRange(context, day, day)).rejects.toMatchObject({
+    code: enabled ? 'account-mismatch' : 'deployment-unavailable',
+  });
+  expect(fetch).toHaveBeenCalledTimes(enabled ? 1 : 0);
+});
+
 describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])('$name Garmin boundary', ({ send }) => {
+  it.each(['disabled', 'summary-v1'] as const)('rejects v2 requests under %s and preserves legacy request handling', async version => {
+    gate.version = version;
+    expect((await (await send(config)).json()).configured.garmin).toBe(false);
+    for (const request of [summaries, hrv, sleep, heartRate]) {
+      const result = await send(request);
+      expect(result.status).toBe(400);
+      expect(await result.json()).toMatchObject({ code: 'invalid-input' });
+    }
+    expect(validateGarminDataRequest(profile)).toMatchObject({ ok: true, kind: 'profile' });
+    for (const request of [profile, summary]) {
+      const result = await send(request);
+      expect(result.status).toBe(503);
+      expect(await result.json()).toMatchObject({ code: 'deployment-unavailable' });
+    }
+    expect(upstream).not.toHaveBeenCalled();
+  });
   it('requires source approval and operator config; publishes only a boolean', async () => {
     const result = await (await send(config)).json();
     expect(result.configured.garmin).toBe(true);
@@ -123,6 +203,8 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
   it('relays only canonical GETs and returns strict projections or a bodyless daily 204', async () => {
     expect(profile.url).toBe('https://connectapi.garmin.com/userprofile-service/socialProfile');
     expect(summary.url).toBe('https://connectapi.garmin.com/usersummary-service/usersummary/daily/A_b-1?calendarDate=2024-02-29');
+    expect(validateGarminDataRequest(profile)).toEqual({ ok: true, url: profile.url, headers, kind: 'profile', day: null });
+    expect(validateGarminDataRequest(summary)).toEqual({ ok: true, url: summary.url, headers, kind: 'summary-day', day });
     for (const [request, data] of [[profile, { profileId: 7, displayName: 'A_b-1' }],
       [summary, { calendarDate: day, totalSteps: 0 }]] as const) {
       upstream.mockResolvedValueOnce(Response.json({ ...data, private: 'secret' }));
@@ -137,6 +219,70 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
     expect(empty.body).toBeNull();
     expect(empty.headers.get('cache-control')).toBe('no-store');
   });
+  it('routes and strictly projects the four summary-v2 request kinds', async () => {
+    const cases = [
+      { request: summaries, kind: 'summaries-range', requestedDay: null, upstreamData: { data: [
+        { calendarDate: day, movement: { steps: { value: 200_000, extra: true } },
+          heartRate: { restingValue: 56, minValue: 44, maxValue: 150.5 },
+          stress: { avgLevel: 30.5, maxLevel: 90, highStressDurationInMillis: 1_500 }, private: true },
+        { calendarDate: startDay, movement: { steps: { value: 0 } }, heartRate: null, stress: { avgLevel: null } },
+      ], private: true }, projected: { days: [
+        { calendarDate: startDay, steps: 0, restingHeartRate: null, minHeartRate: null, maxHeartRate: null, avgStressLevel: null, highStressSeconds: null },
+        { calendarDate: day, steps: 200_000, restingHeartRate: 56, minHeartRate: 44, maxHeartRate: 150.5, avgStressLevel: 30.5, highStressSeconds: 1.5 },
+      ] } },
+      { request: hrv, kind: 'hrv-range', requestedDay: null, upstreamData: { hrvSummaries: [
+        { calendarDate: day, lastNightAvg: 57.26, weeklyAvg: 55, status: 'BALANCED' }, { calendarDate: startDay, lastNightAvg: null },
+      ], private: true }, projected: { days: [{ calendarDate: startDay, lastNightAvg: null }, { calendarDate: day, lastNightAvg: 57.3 }] } },
+      { request: sleep, kind: 'sleep-day', requestedDay: day, upstreamData: { dailySleepDTO: {
+        sleepTimeSeconds: 25_200.6, deepSleepSeconds: 3_600.1, lightSleepSeconds: 18_000, remSleepSeconds: 3_600, awakeSleepSeconds: null,
+        avgHeartRate: 55.5, averageRespirationValue: 14.26, sleepScores: { overall: { value: 81, private: true } },
+      }, sleepLevels: [{ private: true }] }, projected: { day: {
+        calendarDate: day, totalSeconds: 25_200.6, deepSeconds: 3_600.1, lightSeconds: 18_000, remSeconds: 3_600,
+        awakeSeconds: null, avgHeartRate: 55.5, breathingRate: 14.3, score: 81,
+      } } },
+      { request: heartRate, kind: 'heart-rate-day', requestedDay: day, upstreamData: {
+        restingHeartRate: 55, minHeartRate: 50, maxHeartRate: 90, calendarDate: day,
+        heartRateValues: [[1_700_000_000_000, 56], [1_700_000_060_000, null], [1_700_000_120_000, 61], [1_700_000_180_000, 62]],
+      }, projected: { day: { calendarDate: day, restingHeartRate: 55, minHeartRate: 50, maxHeartRate: 90, averageHeartRate: 59.7 } } },
+    ];
+    for (const { request, kind, requestedDay, upstreamData, projected } of cases) {
+      expect(validateGarminDataRequest(request)).toEqual({ ok: true, url: request.url, headers, kind, day: requestedDay });
+      upstream.mockResolvedValueOnce(Response.json(upstreamData));
+      const result = await send(request);
+      expect(result.status).toBe(200);
+      expect(result.headers.get('cache-control')).toBe('no-store');
+      expect(result.headers.get('access-control-allow-origin')).toBe(local);
+      expect(await result.json()).toEqual(projected);
+      expect(upstream).toHaveBeenLastCalledWith(request.url, expect.objectContaining({ method: 'GET', headers, redirect: 'manual' }));
+    }
+  });
+  it('rejects tomorrow and ranges crossing UTC today before fetching', async () => {
+    const tomorrow = '2026-12-02';
+    for (const build of [garminDailySummariesUrl, garminHrvRangeUrl]) {
+      expect(validateGarminDataRequest({ ...profile, url: build('2026-11-30', today) }).ok).toBe(true);
+      for (const start of [today, tomorrow]) {
+        const result = await send({ ...profile, url: build(start, tomorrow) });
+        expect(result.status).toBe(400);
+        expect(await result.json()).toMatchObject({ code: 'invalid-input' });
+      }
+    }
+    for (const build of [garminSummaryUrl, garminSleepDayUrl, garminHeartRateDayUrl]) {
+      expect(validateGarminDataRequest({ ...profile, url: build('A_b-1', today) }).ok).toBe(true);
+      const result = await send({ ...profile, url: build('A_b-1', tomorrow) });
+      expect(result.status).toBe(400);
+      expect(await result.json()).toMatchObject({ code: 'invalid-input' });
+    }
+    expect(upstream).not.toHaveBeenCalled();
+  });
+  it('uses the requested heart-rate day only when the provider date is absent or null', async () => {
+    for (const date of [{}, { calendarDate: null }]) {
+      upstream.mockResolvedValueOnce(Response.json({ ...date, restingHeartRate: 55, private: 'secret' }));
+      const result = await send(heartRate);
+      expect(result.status).toBe(200);
+      expect(await result.json()).toEqual({ day: { calendarDate: day, restingHeartRate: 55,
+        minHeartRate: null, maxHeartRate: null, averageHeartRate: null } });
+    }
+  });
   it('rejects noncanonical URLs, headers and methods without fetching', async () => {
     const urls = [
       'https://connectapi.garmin.com/userprofile-service/userprofile',
@@ -148,7 +294,21 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
       summary.url.replace(day, '2023-02-29'), summary.url.replace(day, '2099-01-01'), summary.url.replace('A_b-1', 'a/b'),
       summary.url.replace('A_b-1', '%41'), profile.url + '/', profile.url.replace('.com', '.com:443'),
       profile.url.replace('.com', '.com.'), profile.url.replace('https:', 'http:'), profile.url.replace('//', '//a@'),
-      'https://SSO.garmin.com./mobile/api/login', 'https://connectapi.garmin.com/oauth-service/oauth/preauthorized'];
+      'https://SSO.garmin.com./mobile/api/login', 'https://connectapi.garmin.com/oauth-service/oauth/preauthorized',
+      summaries.url.replace(/\?.+/, `?endDate=${day}&startDate=${startDay}`),
+      summaries.url.replace(/\?.+/, `?startDate=${day}&endDate=${startDay}`),
+      summaries.url.replace(/\?.+/, '?startDate=2024-01-01&endDate=2024-12-31'),
+      summaries.url.replace('dailysummaries', 'dailySummaries'), summaries.url + `&endDate=${day}`,
+      summaries.url.replace('startDate=2024', 'startDate=%32024'), summaries.url.replace(day, '2024-02-30'),
+      hrv.url.replace(`${startDay}/${day}`, `${day}/${startDay}`), hrv.url.replace(`${startDay}/${day}`, '2024-01-01/2024-12-31'),
+      hrv.url + '/extra', hrv.url + '?x=1', hrv.url.replace(day, '2024-02-30'),
+      sleep.url.replace(/\?.+/, `?nonSleepBufferMinutes=60&date=${day}`), sleep.url.replace('=60', '=120'),
+      sleep.url.replace('dailySleepData', 'dailysleepdata'), sleep.url.replace('/wellness-service/', '/sleep-service/'),
+      heartRate.url.replace('dailyHeartRate', 'dailyHeartrate'), heartRate.url.replace('A_b-1', '%41_b-1'),
+      ...[summaries, hrv, sleep, heartRate].flatMap(({ url }) => [
+        url.replace('https:', 'http:'), url + '#extra',
+      ]),
+    ];
     for (const change of [...urls.map(url => ({ url })), { method: undefined }, { method: 'POST' }, { body: null },
       { proxy_purpose: 'public-page' }, ...['NK', 'Cookie', 'User-Agent', 'Referer', 'Accept-Language'].map(key => ({ headers: { ...headers, [key]: 'x' } })),
       ...['Bearer ', 'Bearer a b', 'Bearer a\u0001', 'Bearer ' + 'a'.repeat(8193), ['Bearer a']].map(Authorization => ({ headers: { ...headers, Authorization } }))]) {
@@ -157,6 +317,54 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
       expect((await send(payload)).status).toBe(400);
     }
     expect(upstream).not.toHaveBeenCalled();
+  });
+  it('returns empty projections for supported no-data responses', async () => {
+    const noHeartRate = { day: { calendarDate: day, restingHeartRate: null, minHeartRate: null, maxHeartRate: null, averageHeartRate: null } };
+    for (const [request, upstreamData, projected] of [
+      [summaries, {}, { days: [] }], [summaries, { data: null }, { days: [] }],
+      [hrv, { hrvSummaries: [] }, { days: [] }], [sleep, {}, { day: null }],
+      [heartRate, { heartRateValues: [[1_700_000_000_000, null]] }, noHeartRate],
+      [heartRate, { heartRateValues: null }, noHeartRate],
+      [heartRate, {}, noHeartRate],
+    ] as const) {
+      upstream.mockResolvedValueOnce(Response.json(upstreamData));
+      const result = await send(request);
+      expect(result.status).toBe(200);
+      expect(await result.json()).toEqual(projected);
+    }
+  });
+  it('rejects malformed summary-v2 responses and upstream 204s', async () => {
+    const dated = { calendarDate: day };
+    const malformed = [
+      [summaries, [
+        { data: {} }, { data: [null] }, { data: [{ calendarDate: '2024-02-30' }] }, { data: [dated, dated] },
+        { data: [{ calendarDate: '2024-02-27' }] }, { data: [{ ...dated, movement: { steps: { value: 0.5 } } }] },
+        { data: [{ ...dated, heartRate: { minValue: 19 } }] }, { data: [{ ...dated, stress: { avgLevel: '0' } }] },
+        { data: [{ ...dated, stress: { highStressDurationInMillis: 86_400_001 } }] },
+      ]],
+      [hrv, [
+        { hrvSummaries: {} }, { hrvSummaries: [dated, dated] }, { hrvSummaries: [{ calendarDate: '2024-03-01' }] },
+        { hrvSummaries: [{ ...dated, lastNightAvg: 0 }] }, { hrvSummaries: [{ ...dated, lastNightAvg: '60' }] },
+      ]],
+      [sleep, [
+        { dailySleepDTO: [] }, { dailySleepDTO: { calendarDate: startDay } }, { dailySleepDTO: { sleepTimeSeconds: -1 } },
+        { dailySleepDTO: { averageRespirationValue: 41 } }, { dailySleepDTO: { sleepScores: { overall: { value: 81.5 } } } },
+      ]],
+      [heartRate, [
+        { heartRateValues: {} }, { heartRateValues: [[1_700_000_000_000]] }, { heartRateValues: [['timestamp', 60]] },
+        { heartRateValues: [[1_700_000_000_000, '60']] }, { heartRateValues: [[1_700_000_000_000, 251]] },
+        { heartRateValues: [], restingHeartRate: 0 },
+        ...[startDay, '2024-02-30', 7].map(calendarDate => ({ calendarDate, restingHeartRate: 55, private: 'secret' })),
+      ]],
+    ] as const;
+    for (const [request, bodies] of malformed) {
+      for (const response of [...bodies.map(body => Response.json(body)), new Response(null, { status: 204 })]) {
+        upstream.mockResolvedValueOnce(response);
+        const result = await send(request);
+        expect(result.status).toBe(502);
+        expect(await result.json()).toEqual({ code: 'contract-failure', error: 'contract-failure' });
+      }
+    }
   });
   it('preserves provider failures and only safe cooldowns', async () => {
     for (const status of [401, 403, 429, 500, 503]) {
@@ -194,21 +402,70 @@ it.each([
   ['404', () => new Response('private response', { status: 404 }), 'permanent-failure'],
   ['wrong MIME', () => new Response('{}'), 'contract-failure'],
   ['invalid JSON', () => new Response('{', { headers: { 'content-type': 'application/json' } }), 'contract-failure'],
-  ['wrong date', () => Response.json({ calendarDate: '2024-02-28', totalSteps: 42 }), 'contract-failure'],
-] as const)('does not retry a daily %s through the actual relay', async (_name, badResponse, code) => {
+  ['wrong date', () => Response.json({ data: [{ calendarDate: startDay, movement: { steps: { value: 42 } } }] }), 'contract-failure'],
+] as const)('does not retry a summaries-range %s through the actual relay', async (_name, badResponse, code) => {
+  gate.version = 'summary-v2';
   vi.useRealTimers(); vi.useFakeTimers({ now: new Date('2026-12-01T00:00:00Z') });
   localStorage.clear(); applyGarminConfigured(true);
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => prod(JSON.parse(String(init?.body)))));
   upstream.mockResolvedValueOnce(Response.json({ profileId: 7, displayName: 'A_b-1' }))
-    .mockResolvedValueOnce(badResponse()).mockResolvedValueOnce(Response.json({ calendarDate: day, totalSteps: 42 }));
+    .mockResolvedValueOnce(badResponse()).mockResolvedValueOnce(Response.json({ data: [{ calendarDate: day }] }));
   const context = { signal: new AbortController().signal, retries: 3, token: async () => 'synthetic', check: () => {},
     accountId: 7, commit: vi.fn(async () => {}) };
   const result = expect(fetchGarminDailyRange(context, day, day)).rejects.toMatchObject({ code });
   await vi.advanceTimersByTimeAsync(10_000);
   await result;
-  expect(upstream.mock.calls.filter(([url]) => url === summary.url)).toHaveLength(1);
+  expect(upstream.mock.calls.map(([url]) => url)).toEqual([profile.url, garminDailySummariesUrl(day, day)]);
   expect(context.commit).not.toHaveBeenCalled();
   expect(context.retries).toBe(3);
+});
+
+it('rounds stress and sleep once through the relay and client and commits the full-day heart-rate mean', async () => {
+  vi.useRealTimers(); vi.useFakeTimers({ now: new Date(`${today}T00:00:00Z`) });
+  localStorage.clear(); applyGarminConfigured(true);
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => prod(JSON.parse(String(init?.body)))));
+  upstream.mockResolvedValueOnce(Response.json({ profileId: 7, displayName: 'A_b-1' }))
+    .mockResolvedValueOnce(Response.json({ data: [
+      { calendarDate: startDay, stress: { highStressDurationInMillis: 29_500 } },
+      { calendarDate: day, stress: { highStressDurationInMillis: 30_000 } },
+    ] }))
+    .mockResolvedValueOnce(Response.json({ hrvSummaries: null }));
+  for (const [calendarDate, seconds] of [[startDay, 29.5], [day, 30]] as const) {
+    upstream.mockResolvedValueOnce(Response.json({ dailySleepDTO: { calendarDate, awakeSleepSeconds: seconds } }))
+      .mockResolvedValueOnce(Response.json({ calendarDate, restingHeartRate: 55, heartRateValues: [
+        [Date.parse(`${calendarDate}T03:00:00Z`), 50], [Date.parse(`${calendarDate}T15:00:00Z`), 90],
+      ] }));
+  }
+  const context = { signal: new AbortController().signal, retries: 0, token: async () => 'synthetic', check: () => {},
+    accountId: 7, commit: vi.fn(async () => {}) };
+  const result = fetchGarminDailyRange(context, startDay, day);
+  const committed = expect(result).resolves.toMatchObject([
+    { date: startDay, stress_high_min: 0, sleep_awake_min: 0, hr_day: null, hr_avg: 70 },
+    { date: day, stress_high_min: 1, sleep_awake_min: 1, hr_day: null, hr_avg: 70 },
+  ]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  await committed;
+  expect(context.commit).toHaveBeenCalledExactlyOnceWith(await result, day);
+});
+
+it('keeps the pending chunk uncommitted when the relay detects a wrong-day heart-rate response', async () => {
+  vi.useRealTimers(); vi.useFakeTimers({ now: new Date(`${today}T00:00:00Z`) });
+  localStorage.clear(); applyGarminConfigured(true);
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => prod(JSON.parse(String(init?.body)))));
+  upstream.mockResolvedValueOnce(Response.json({ profileId: 7, displayName: 'A_b-1' }))
+    .mockResolvedValueOnce(Response.json({ data: [{ calendarDate: startDay, movement: { steps: { value: 1000 } } }] }))
+    .mockResolvedValueOnce(Response.json({ hrvSummaries: [] }))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({ calendarDate: startDay }))
+    .mockResolvedValueOnce(Response.json({}))
+    .mockResolvedValueOnce(Response.json({ calendarDate: startDay, restingHeartRate: 55 }));
+  const context = { signal: new AbortController().signal, retries: 3, token: async () => 'synthetic', check: () => {},
+    accountId: 7, commit: vi.fn(async () => {}) };
+  const rejected = expect(fetchGarminDailyRange(context, startDay, day)).rejects.toMatchObject({ code: 'contract-failure', status: 502 });
+  await vi.advanceTimersByTimeAsync(10_000);
+  await rejected;
+  expect(upstream).toHaveBeenCalledTimes(7);
+  expect(context.commit).not.toHaveBeenCalled();
 });
 
 it('blocks generic redirects into reserved services on production and dev', async () => {

@@ -11,7 +11,7 @@ export interface AppleHealthProgress {
   endDate?: string | null;
 }
 export type AppleHealthProgressCallback = (event: AppleHealthProgress) => void;
-export type AppleHealthDailyRow = WearableDailyRow<'apple_health', BasicWearableMetric
+export type AppleHealthDailyRow = WearableDailyRow<'apple_health', Exclude<BasicWearableMetric, 'hr_min' | 'hr_max' | 'stress_avg' | 'hr_avg'>
   | 'body_fat_pct' | 'lean_mass_kg' | 'fat_mass_kg' | 'vo2max'>;
 interface AppleHealthSample { v: number; h: number | null; src: string; timestamp?: string }
 type AppleHealthBuckets = Partial<Record<CanonicalWearableMetricId, AppleHealthSample[]>>;

@@ -450,10 +450,10 @@ assert('Oura adapter maps VO2max',
   reg.adapterSupportsMetric('oura', 'vo2max'));
 assert('Oura adapter maps breathing disturbance index',
   reg.adapterSupportsMetric('oura', 'sleep_breath_disturb'));
-// Total canonicals: 37 (Withings + Apple VO₂max) + 5 (hrv_sdnn, strain,
-// spo2_avg, body_temp_delta, glucose_avg) = 42. Each new canonical metric
-// bumps this assertion intentionally so count drift surfaces in code review.
-assert('DEFAULT_METRIC_ORDER is 42 metrics (Withings + Apple VO₂max + 5 canonicals)', reg.DEFAULT_METRIC_ORDER.length === 42);
+// Total: 42 existing metrics plus four Garmin daily metrics = 46.
+// Update this assertion when adding a metric to the default order.
+assert('DEFAULT_METRIC_ORDER is 46 metrics', reg.DEFAULT_METRIC_ORDER.length === 46);
+assert('Garmin daily metrics are appended in order', reg.DEFAULT_METRIC_ORDER.slice(-4).join(',') === 'hr_min,hr_max,stress_avg,hr_avg');
 for (const mid of ['hrv_sdnn', 'strain', 'spo2_avg', 'body_temp_delta', 'glucose_avg']) {
   assert(`DEFAULT_METRIC_ORDER includes ${mid}`, reg.DEFAULT_METRIC_ORDER.includes(mid));
 }

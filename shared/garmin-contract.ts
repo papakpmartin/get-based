@@ -1,7 +1,7 @@
-export type GarminContractVersion = 'disabled' | 'summary-v1';
+export type GarminContractVersion = 'disabled' | 'summary-v1' | 'summary-v2';
 export const GARMIN_CONTRACT_VERSION: GarminContractVersion = 'disabled';
 export function hasGarminSummary(version: GarminContractVersion): boolean {
-  return version === 'summary-v1';
+  return version === 'summary-v2';
 }
 
 export const GARMIN_ACTIONS = ['garmin_credentials', 'garmin_mfa', 'garmin_cancel'] as const;
@@ -39,6 +39,27 @@ export const garminProfileUrl = () => `${api}/userprofile-service/socialProfile`
 export function garminSummaryUrl(displayName: string, day: string): string {
   if (!isGarminDisplayName(displayName) || !isGarminDay(day)) throw new RangeError('Invalid Garmin summary');
   return `${api}/usersummary-service/usersummary/daily/${encodeURIComponent(displayName)}?calendarDate=${day}`;
+}
+function validateGarminDayRange(start: string, end: string): void {
+  if (!isGarminDay(start) || !isGarminDay(end) || start > end || Date.parse(end) - Date.parse(start) > 364 * 86_400_000) {
+    throw new RangeError('Invalid Garmin day range');
+  }
+}
+export function garminDailySummariesUrl(start: string, end: string): string {
+  validateGarminDayRange(start, end);
+  return `${api}/usersummary-service/v2/dailysummaries?startDate=${start}&endDate=${end}`;
+}
+export function garminHrvRangeUrl(start: string, end: string): string {
+  validateGarminDayRange(start, end);
+  return `${api}/hrv-service/hrv/daily/${start}/${end}`;
+}
+export function garminSleepDayUrl(displayName: string, day: string): string {
+  if (!isGarminDisplayName(displayName) || !isGarminDay(day)) throw new RangeError('Invalid Garmin sleep day');
+  return `${api}/wellness-service/wellness/dailySleepData/${encodeURIComponent(displayName)}?date=${day}&nonSleepBufferMinutes=60`;
+}
+export function garminHeartRateDayUrl(displayName: string, day: string): string {
+  if (!isGarminDisplayName(displayName) || !isGarminDay(day)) throw new RangeError('Invalid Garmin heart-rate day');
+  return `${api}/wellness-service/wellness/dailyHeartRate/${encodeURIComponent(displayName)}?date=${day}`;
 }
 export function garminSsoUrls(clientId: string, service: string) {
   const params = new URLSearchParams({ clientId, locale: 'en-US', service });
