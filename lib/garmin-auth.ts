@@ -165,7 +165,7 @@ async function completeTicket(config: GarminConfig, jar: CookieJar, signal: Abor
     tokenType: typeof token_type === 'string' ? token_type.slice(0, 24) : typeof token_type,
     expiresIn: typeof expires_in === 'number' ? expires_in : String(expires_in).slice(0, 32),
     accessTokenLength: typeof access_token === 'string' ? access_token.length : typeof access_token });
-  if (problem !== null) throw new GarminFailure();
+  if (problem !== null || typeof access_token !== 'string' || typeof expires_in !== 'number') throw new GarminFailure();
   return { kind: 'authorized', access_token, token_type: 'Bearer', expires_in };
 }
 
