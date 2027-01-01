@@ -568,6 +568,11 @@ export const ADAPTERS: WearableAdapter[] = [
         sleep_awake_min:      { endpoint: 'wellness-service/wellness/dailySleepData', field: 'dailySleepDTO.awakeSleepSeconds', transform: 'sec→min' },
         sleep_hr_avg:         { endpoint: 'wellness-service/wellness/dailySleepData', field: 'dailySleepDTO.avgHeartRate' },
         sleep_breathing_rate: { endpoint: 'wellness-service/wellness/dailySleepData', field: 'dailySleepDTO.averageRespirationValue' },
+        weight:               { endpoint: 'weight-service/weight/dateRange', field: 'weightKg' },
+        body_fat_pct:         { endpoint: 'weight-service/weight/dateRange', field: 'bodyFatPct' },
+        muscle_mass_kg:       { endpoint: 'weight-service/weight/dateRange', field: 'muscleMassKg' },
+        bone_mass_kg:         { endpoint: 'weight-service/weight/dateRange', field: 'boneMassKg' },
+        visceral_fat:         { endpoint: 'weight-service/weight/dateRange', field: 'visceralFat' },
       } : {},
   },
   {

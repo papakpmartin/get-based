@@ -11,7 +11,7 @@ import { hydrateWearablesSettingsPanel, wearableSettingsActionHandlers as action
 const ports = vi.hoisted(() => ({ profile: 'a', loaded: 'a', generation: 2, connected: false, reauth: false, config: vi.fn(), confirm: vi.fn(),
   post: vi.fn(), bodies: [] as unknown[], finalize: vi.fn(), oauth: vi.fn(), notify: vi.fn(), sync: vi.fn(), disconnect: vi.fn() }));
 vi.mock('../shared/garmin-contract.js', async original => ({
-  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v2',
+  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v3',
 }));
 vi.mock('../js/wearables-garmin.js', async original => ({
   ...await original<typeof import('../js/wearables-garmin.js')>(),

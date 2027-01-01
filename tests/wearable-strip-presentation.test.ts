@@ -10,11 +10,16 @@ import path from 'node:path';
 import {state} from '../js/state.js';
 import {CANONICAL_METRICS} from '../js/wearable-adapters.js';
 import {configureWearablesRuntime} from '../js/wearables-runtime.js';
+import {parseGarminWeightRange} from '../js/wearables-garmin.js';
+import {computeWearableSummary} from '../js/wearables-summary-model.js';
 import type {WearableStripView} from '../js/wearable-strip-presentation.js';
 import {expectNativeReview} from './helpers/native-review-dom.js';
 
 const requireNative = createRequire(import.meta.url);
 const projected = vi.hoisted(() => ({view: null as WearableStripView | null}));
+vi.mock('../shared/garmin-contract.js', async original => ({
+ ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v3',
+}));
 vi.mock('../js/components/WearableStripBody.svelte.html.js', async original => {
  const actual = await original<typeof import('../js/components/WearableStripBody.svelte.html.js')>();
  return {...actual, renderHTML: ({view}: {view: WearableStripView}) => {
@@ -152,6 +157,21 @@ it.each(Object.entries(fixtures))('%s preserves genuine original public raw/DOM/
   expect(root.querySelector('#wearable-strip')).not.toBeNull();
   expect(root.querySelector('script, [onclick], [onerror]')).toBeNull();
  });
+});
+it('renders all five measured body metrics from a Garmin-only row', () => {
+ const date = '2026-06-30';
+ const weight = parseGarminWeightRange({days: [{calendarDate: date, weightKg: 74.2, bodyFatPct: 18.4,
+  muscleMassKg: 53.6, boneMassKg: 3.1, visceralFat: 7.2}]}, date, date);
+ const row = {source: 'garmin', date, ...weight.get(date)};
+ setup({summary: computeWearableSummary({garmin: [row]}, {garmin: {}}, {}, '2026-07-01')});
+ const host = document.createElement('main');
+ host.innerHTML = candidate.api.renderWearableStrip();
+ for (const [id, value] of Object.entries({weight: '74.2', body_fat_pct: '18', muscle_mass_kg: '53.6', bone_mass_kg: '3.1', visceral_fat: '7.2'})) {
+  expect(host.querySelector(`[data-wearable-metric="${id}"] .wearable-value`)?.textContent?.trim()).toBe(value);
+ }
+ for (const id of ['fat_mass_kg', 'lean_mass_kg', 'water_mass_kg']) {
+  expect(host.querySelector(`[data-wearable-metric="${id}"]`)).toBeNull();
+ }
 });
 const actions=[['header click','.wearable-strip-header','click'],['chevron click','.wearable-collapse-arrow','click'],['native chevron Enter ignores delegate','.wearable-collapse-arrow','Enter'],['reorder toggle','.wearable-strip-reorder','click'],['stub dismiss','.wearable-strip-stub-dismiss','click'],['irrelevant Escape','.wearable-collapse-arrow','Escape']] as const;
 async function delegated(loaded:typeof candidate,selector:string,key:string){setup(selector.includes('stub')?{}:{summary:summary()});document.body.innerHTML=loaded.api.renderWearableStrip();const calls:string[]=[];const previous=configureWearablesRuntime({navigate:(route:string)=>calls.push(route)});for(const row of loaded.listeners)document.addEventListener(row.type,row.callback);const target=document.querySelector<HTMLElement>(selector)!;const event=key==='click'?new MouseEvent('click',{bubbles:true,cancelable:true}):new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true});const before=snapshot(state.importedData);try{target.dispatchEvent(event);await Promise.resolve();return{dom:dom(document.body),calls,prevented:event.defaultPrevented,before,after:snapshot(state.importedData),storage:Array.from({length:localStorage.length},(_,j)=>{const k=localStorage.key(j)!;return[k,localStorage.getItem(k)];})};}finally{for(const row of loaded.listeners)document.removeEventListener(row.type,row.callback);configureWearablesRuntime(previous);}}

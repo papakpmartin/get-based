@@ -5,16 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handler } from '../api/proxy.js';
 import { handleDevApiProxy } from '../lib/dev-api-proxy.js';
 import { fetchWithPinnedProxyDns } from '../lib/proxy-network.js';
-import { validateGarminDataRequest } from '../lib/proxy-policy.js';
+import { PROXY_ALLOWED_URL_PREFIXES, validateGarminDataRequest } from '../lib/proxy-policy.js';
 import { enforceProxyRateLimit } from '../lib/proxy-rate-limit.js';
 import {
   GARMIN_SERVICE_URL, garminDailySummariesUrl, garminHeartRateDayUrl, garminHrvRangeUrl, garminProfileUrl,
-  garminSleepDayUrl, garminSummaryUrl, hasGarminSummary, type GarminContractVersion,
+  garminSleepDayUrl, garminSummaryUrl, garminWeightRangeUrl, hasGarminSummary, type GarminContractVersion,
 } from '../shared/garmin-contract.js';
 import { applyGarminConfigured } from '../js/wearable-adapters.js';
 import { fetchGarminDailyRange } from '../js/wearables-garmin.js';
 
-const gate = vi.hoisted(() => ({ reviewed: true, version: 'summary-v2' as GarminContractVersion }));
+const gate = vi.hoisted(() => ({ reviewed: true, version: 'summary-v3' as GarminContractVersion }));
 vi.mock('../shared/garmin-contract.js', async original => {
   const contract = await original<typeof import('../shared/garmin-contract.js')>();
   return { ...contract, get GARMIN_CONTRACT_VERSION() { return gate.reviewed ? gate.version : contract.GARMIN_CONTRACT_VERSION; } };
@@ -37,6 +37,7 @@ const today = '2026-12-01';
 const summary = { ...profile, url: garminSummaryUrl('A_b-1', day) };
 const summaries = { ...profile, url: garminDailySummariesUrl(startDay, day) };
 const hrv = { ...profile, url: garminHrvRangeUrl(startDay, day) };
+const weight = { ...profile, url: garminWeightRangeUrl(startDay, day) };
 const sleep = { ...profile, url: garminSleepDayUrl('A_b-1', day) };
 const heartRate = { ...profile, url: garminHeartRateDayUrl('A_b-1', day) };
 const local = 'http://localhost:8080';
@@ -64,16 +65,16 @@ beforeEach(() => {
   vi.stubEnv('GETBASED_OPERATED_RELAY', '');
   vi.stubEnv('VERCEL_PROJECT_PRODUCTION_URL', '');
   gate.reviewed = true;
-  gate.version = 'summary-v2';
+  gate.version = 'summary-v3';
   upstream.mockReset();
   limiter.mockReset().mockResolvedValue({ limited: false, retryAfterSeconds: 0, scope: 'instance' });
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe('Garmin contract', () => {
-  it('recognizes only summary-v2 at runtime', () => {
-    expect(hasGarminSummary('summary-v2')).toBe(true);
-    for (const version of ['disabled', 'summary-v1', 'summary-v3', undefined, 2, ['summary-v2']]) {
+  it('recognizes only summary-v3 at runtime', () => {
+    expect(hasGarminSummary('summary-v3')).toBe(true);
+    for (const version of ['disabled', 'summary-v1', 'summary-v2', undefined, 2, ['summary-v3']]) {
       expect(hasGarminSummary(version as GarminContractVersion)).toBe(false);
     }
   });
@@ -81,7 +82,10 @@ describe('Garmin contract', () => {
     expect(garminDailySummariesUrl('2024-01-01', '2024-12-30')).toBe(
       'https://connectapi.garmin.com/usersummary-service/v2/dailysummaries?startDate=2024-01-01&endDate=2024-12-30');
     expect(garminHrvRangeUrl('2024-01-01', '2024-12-30')).toBe('https://connectapi.garmin.com/hrv-service/hrv/daily/2024-01-01/2024-12-30');
-    for (const build of [garminDailySummariesUrl, garminHrvRangeUrl]) {
+    expect(garminWeightRangeUrl('2024-01-01', '2024-12-30')).toBe(
+      'https://connectapi.garmin.com/weight-service/weight/dateRange?startDate=2024-01-01&endDate=2024-12-30');
+    expect(PROXY_ALLOWED_URL_PREFIXES).toContain('https://connectapi.garmin.com/weight-service/');
+    for (const build of [garminDailySummariesUrl, garminHrvRangeUrl, garminWeightRangeUrl]) {
       expect(() => build(day, day)).not.toThrow();
       for (const [start, end] of [[day, startDay], ['2024-01-01', '2024-12-31'], ['2023-02-29', day], [startDay, '2024-02-30']] as const) {
         expect(() => build(start, end)).toThrow(new RangeError('Invalid Garmin day range'));
@@ -97,22 +101,22 @@ describe('Garmin contract', () => {
     }
   });
   it('rejects Garmin endpoint paths on other hosts', () => {
-    for (const { url } of [summaries, hrv, sleep, heartRate]) {
+    for (const { url } of [summaries, hrv, weight, sleep, heartRate]) {
       expect(validateGarminDataRequest({ ...profile, url: url.replace('connectapi.garmin.com', 'other.example') }).ok).toBe(false);
     }
   });
 });
 
-it.each(['disabled', 'summary-v1', 'summary-v2'] as const)('gates adapter metadata and client reads for %s', async version => {
+it.each(['disabled', 'summary-v1', 'summary-v2', 'summary-v3'] as const)('gates adapter metadata and client reads for %s', async version => {
   gate.version = version;
   vi.resetModules();
   const { adapterById, applyGarminConfigured } = await import('../js/wearable-adapters.js');
   const { fetchGarminDailyRange } = await import('../js/wearables-garmin.js');
   localStorage.clear();
   applyGarminConfigured(true);
-  const enabled = version === 'summary-v2';
+  const enabled = version === 'summary-v3';
   const metadata = adapterById('garmin')?.metrics;
-  if (enabled) expect(metadata).toHaveProperty('hr_avg');
+  if (enabled) expect(metadata).toMatchObject({ hr_avg: { field: 'averageHeartRate' }, weight: { field: 'weightKg' } });
   else expect(metadata).toEqual({});
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json({ profileId: 8, displayName: 'A_b-1' }));
   vi.stubGlobal('fetch', fetch);
@@ -125,10 +129,10 @@ it.each(['disabled', 'summary-v1', 'summary-v2'] as const)('gates adapter metada
 });
 
 describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])('$name Garmin boundary', ({ send }) => {
-  it.each(['disabled', 'summary-v1'] as const)('rejects v2 requests under %s and preserves legacy request handling', async version => {
+  it.each(['disabled', 'summary-v1', 'summary-v2'] as const)('rejects extended requests under %s and preserves legacy request handling', async version => {
     gate.version = version;
     expect((await (await send(config)).json()).configured.garmin).toBe(false);
-    for (const request of [summaries, hrv, sleep, heartRate]) {
+    for (const request of [summaries, hrv, weight, sleep, heartRate]) {
       const result = await send(request);
       expect(result.status).toBe(400);
       expect(await result.json()).toMatchObject({ code: 'invalid-input' });
@@ -219,7 +223,7 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
     expect(empty.body).toBeNull();
     expect(empty.headers.get('cache-control')).toBe('no-store');
   });
-  it('routes and strictly projects the four summary-v2 request kinds', async () => {
+  it('routes and strictly projects the five summary-v3 request kinds', async () => {
     const cases = [
       { request: summaries, kind: 'summaries-range', requestedDay: null, upstreamData: { data: [
         { calendarDate: day, movement: { steps: { value: 200_000, extra: true } },
@@ -233,6 +237,15 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
       { request: hrv, kind: 'hrv-range', requestedDay: null, upstreamData: { hrvSummaries: [
         { calendarDate: day, lastNightAvg: 57.26, weeklyAvg: 55, status: 'BALANCED' }, { calendarDate: startDay, lastNightAvg: null },
       ], private: true }, projected: { days: [{ calendarDate: startDay, lastNightAvg: null }, { calendarDate: day, lastNightAvg: 57.3 }] } },
+      { request: weight, kind: 'weight-range', requestedDay: null, upstreamData: { dailyWeightSummaries: [
+        { summaryDate: day, latestWeight: { calendarDate: day, weight: 74_235.5, bodyFat: 18.36, muscleMass: 53.64,
+          boneMass: 3.06, visceralFat: 7.24, bodyWater: 60, bmi: 24, metabolicAge: 36, private: true } },
+        { summaryDate: startDay, allWeightMetrics: [{ weight: 500_000 }, { weight: 20_000, bodyFat: 0,
+          muscleMass: null, visceralFat: 0 }] },
+      ], totalAverage: { weight: 80_000 } }, projected: { days: [
+        { calendarDate: startDay, weightKg: 20, bodyFatPct: 0, muscleMassKg: null, boneMassKg: null, visceralFat: 0 },
+        { calendarDate: day, weightKg: 74.24, bodyFatPct: 18.4, muscleMassKg: 53.6, boneMassKg: 3.1, visceralFat: 7.2 },
+      ] } },
       { request: sleep, kind: 'sleep-day', requestedDay: day, upstreamData: { dailySleepDTO: {
         sleepTimeSeconds: 25_200.6, deepSleepSeconds: 3_600.1, lightSleepSeconds: 18_000, remSleepSeconds: 3_600, awakeSleepSeconds: null,
         avgHeartRate: 55.5, averageRespirationValue: 14.26, sleepScores: { overall: { value: 81, private: true } },
@@ -258,7 +271,7 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
   });
   it('rejects tomorrow and ranges crossing UTC today before fetching', async () => {
     const tomorrow = '2026-12-02';
-    for (const build of [garminDailySummariesUrl, garminHrvRangeUrl]) {
+    for (const build of [garminDailySummariesUrl, garminHrvRangeUrl, garminWeightRangeUrl]) {
       expect(validateGarminDataRequest({ ...profile, url: build('2026-11-30', today) }).ok).toBe(true);
       for (const start of [today, tomorrow]) {
         const result = await send({ ...profile, url: build(start, tomorrow) });
@@ -302,10 +315,17 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
       summaries.url.replace('startDate=2024', 'startDate=%32024'), summaries.url.replace(day, '2024-02-30'),
       hrv.url.replace(`${startDay}/${day}`, `${day}/${startDay}`), hrv.url.replace(`${startDay}/${day}`, '2024-01-01/2024-12-31'),
       hrv.url + '/extra', hrv.url + '?x=1', hrv.url.replace(day, '2024-02-30'),
+      weight.url.replace(/\?.+/, `?endDate=${day}&startDate=${startDay}`),
+      weight.url.replace(/\?.+/, `?startDate=${day}&endDate=${startDay}`),
+      weight.url.replace(/\?.+/, '?startDate=2024-01-01&endDate=2024-12-31'),
+      weight.url.replace('dateRange', 'daterange'), weight.url.replace('startDate', 'startdate'),
+      weight.url.replace('startDate=2024', 'startDate=%32024'), weight.url.replace(day, '2024-02-30'),
+      weight.url + `&endDate=${day}`, weight.url + '&x=1', weight.url.split('?')[0]!,
+      weight.url.replace('/dateRange', '/day'),
       sleep.url.replace(/\?.+/, `?nonSleepBufferMinutes=60&date=${day}`), sleep.url.replace('=60', '=120'),
       sleep.url.replace('dailySleepData', 'dailysleepdata'), sleep.url.replace('/wellness-service/', '/sleep-service/'),
       heartRate.url.replace('dailyHeartRate', 'dailyHeartrate'), heartRate.url.replace('A_b-1', '%41_b-1'),
-      ...[summaries, hrv, sleep, heartRate].flatMap(({ url }) => [
+      ...[summaries, hrv, weight, sleep, heartRate].flatMap(({ url }) => [
         url.replace('https:', 'http:'), url + '#extra',
       ]),
     ];
@@ -323,6 +343,12 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
     for (const [request, upstreamData, projected] of [
       [summaries, {}, { days: [] }], [summaries, { data: null }, { days: [] }],
       [hrv, { hrvSummaries: [] }, { days: [] }], [sleep, {}, { day: null }],
+      [weight, {}, { days: [] }], [weight, { dailyWeightSummaries: null }, { days: [] }],
+      [weight, { dailyWeightSummaries: [
+        { summaryDate: startDay, latestWeight: null, allWeightMetrics: null },
+        { summaryDate: day, allWeightMetrics: [] },
+      ] }, { days: [] }],
+      [weight, { dailyWeightSummaries: [{ summaryDate: day }] }, { days: [] }],
       [heartRate, { heartRateValues: [[1_700_000_000_000, null]] }, noHeartRate],
       [heartRate, { heartRateValues: null }, noHeartRate],
       [heartRate, {}, noHeartRate],
@@ -333,7 +359,19 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
       expect(await result.json()).toEqual(projected);
     }
   });
-  it('rejects malformed summary-v2 responses and upstream 204s', async () => {
+  it('prefers the latest weight object and falls back when it is not an object', async () => {
+    upstream.mockResolvedValueOnce(Response.json({ dailyWeightSummaries: [
+      { summaryDate: startDay, latestWeight: { weight: null }, allWeightMetrics: [{ weight: 80_000 }] },
+      { summaryDate: day, latestWeight: 'missing', allWeightMetrics: [{ weight: 500_000 }] },
+    ] }));
+    const result = await send(weight);
+    expect(result.status).toBe(200);
+    const empty = { weightKg: null, bodyFatPct: null, muscleMassKg: null, boneMassKg: null, visceralFat: null };
+    expect(await result.json()).toEqual({ days: [
+      { calendarDate: startDay, ...empty }, { calendarDate: day, ...empty, weightKg: 500 },
+    ] });
+  });
+  it('rejects malformed summary-v3 responses and upstream 204s', async () => {
     const dated = { calendarDate: day };
     const malformed = [
       [summaries, [
@@ -345,6 +383,18 @@ describe.each([{ name: 'production', send: prod }, { name: 'dev', send: dev }])(
       [hrv, [
         { hrvSummaries: {} }, { hrvSummaries: [dated, dated] }, { hrvSummaries: [{ calendarDate: '2024-03-01' }] },
         { hrvSummaries: [{ ...dated, lastNightAvg: 0 }] }, { hrvSummaries: [{ ...dated, lastNightAvg: '60' }] },
+      ]],
+      [weight, [
+        { dailyWeightSummaries: {} }, { dailyWeightSummaries: [null] }, { dailyWeightSummaries: [[]] },
+        { dailyWeightSummaries: [{}, { summaryDate: day }] },
+        { dailyWeightSummaries: [{ summaryDate: day }, { summaryDate: day, latestWeight: { weight: 74_000 } }] },
+        ...['2024-02-27', '2024-02-30', '2024-03-01'].map(summaryDate => ({ dailyWeightSummaries: [{ summaryDate }] })),
+        ...[{}, 'invalid', [null], [42], [[]]].map(allWeightMetrics => ({ dailyWeightSummaries: [{ summaryDate: day, allWeightMetrics }] })),
+        ...[null, startDay].map(calendarDate => ({ dailyWeightSummaries: [{ summaryDate: day, latestWeight: { calendarDate } }] })),
+        ...([['weight', 20_000, 500_000], ['bodyFat', 0, 100], ['muscleMass', 0, 200], ['boneMass', 0, 20], ['visceralFat', 0, 60]] as const)
+          .flatMap(([field, min, max]) => [String(min), min - 1, max + 1].map(value => ({
+            dailyWeightSummaries: [{ summaryDate: day, latestWeight: { [field]: value } }],
+          }))),
       ]],
       [sleep, [
         { dailySleepDTO: [] }, { dailySleepDTO: { calendarDate: startDay } }, { dailySleepDTO: { sleepTimeSeconds: -1 } },
@@ -404,7 +454,6 @@ it.each([
   ['invalid JSON', () => new Response('{', { headers: { 'content-type': 'application/json' } }), 'contract-failure'],
   ['wrong date', () => Response.json({ data: [{ calendarDate: startDay, movement: { steps: { value: 42 } } }] }), 'contract-failure'],
 ] as const)('does not retry a summaries-range %s through the actual relay', async (_name, badResponse, code) => {
-  gate.version = 'summary-v2';
   vi.useRealTimers(); vi.useFakeTimers({ now: new Date('2026-12-01T00:00:00Z') });
   localStorage.clear(); applyGarminConfigured(true);
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => prod(JSON.parse(String(init?.body)))));
@@ -420,7 +469,7 @@ it.each([
   expect(context.retries).toBe(3);
 });
 
-it('rounds stress and sleep once through the relay and client and commits the full-day heart-rate mean', async () => {
+it('rounds stress, sleep and weight through the relay and client and commits the full-day heart-rate mean', async () => {
   vi.useRealTimers(); vi.useFakeTimers({ now: new Date(`${today}T00:00:00Z`) });
   localStorage.clear(); applyGarminConfigured(true);
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => prod(JSON.parse(String(init?.body)))));
@@ -429,7 +478,8 @@ it('rounds stress and sleep once through the relay and client and commits the fu
       { calendarDate: startDay, stress: { highStressDurationInMillis: 29_500 } },
       { calendarDate: day, stress: { highStressDurationInMillis: 30_000 } },
     ] }))
-    .mockResolvedValueOnce(Response.json({ hrvSummaries: null }));
+    .mockResolvedValueOnce(Response.json({ hrvSummaries: null }))
+    .mockResolvedValueOnce(Response.json({ dailyWeightSummaries: [{ summaryDate: day, latestWeight: { weight: 74_235.5, bodyFat: 18.36 } }] }));
   for (const [calendarDate, seconds] of [[startDay, 29.5], [day, 30]] as const) {
     upstream.mockResolvedValueOnce(Response.json({ dailySleepDTO: { calendarDate, awakeSleepSeconds: seconds } }))
       .mockResolvedValueOnce(Response.json({ calendarDate, restingHeartRate: 55, heartRateValues: [
@@ -440,8 +490,8 @@ it('rounds stress and sleep once through the relay and client and commits the fu
     accountId: 7, commit: vi.fn(async () => {}) };
   const result = fetchGarminDailyRange(context, startDay, day);
   const committed = expect(result).resolves.toMatchObject([
-    { date: startDay, stress_high_min: 0, sleep_awake_min: 0, hr_day: null, hr_avg: 70 },
-    { date: day, stress_high_min: 1, sleep_awake_min: 1, hr_day: null, hr_avg: 70 },
+    { date: startDay, stress_high_min: 0, sleep_awake_min: 0, hr_day: null, hr_avg: 70, weight: null, body_fat_pct: null },
+    { date: day, stress_high_min: 1, sleep_awake_min: 1, hr_day: null, hr_avg: 70, weight: 74.24, body_fat_pct: 18.4 },
   ]);
   await vi.advanceTimersByTimeAsync(10_000);
   await committed;
@@ -455,6 +505,7 @@ it('keeps the pending chunk uncommitted when the relay detects a wrong-day heart
   upstream.mockResolvedValueOnce(Response.json({ profileId: 7, displayName: 'A_b-1' }))
     .mockResolvedValueOnce(Response.json({ data: [{ calendarDate: startDay, movement: { steps: { value: 1000 } } }] }))
     .mockResolvedValueOnce(Response.json({ hrvSummaries: [] }))
+    .mockResolvedValueOnce(Response.json({ dailyWeightSummaries: [] }))
     .mockResolvedValueOnce(Response.json({}))
     .mockResolvedValueOnce(Response.json({ calendarDate: startDay }))
     .mockResolvedValueOnce(Response.json({}))
@@ -464,7 +515,7 @@ it('keeps the pending chunk uncommitted when the relay detects a wrong-day heart
   const rejected = expect(fetchGarminDailyRange(context, startDay, day)).rejects.toMatchObject({ code: 'contract-failure', status: 502 });
   await vi.advanceTimersByTimeAsync(10_000);
   await rejected;
-  expect(upstream).toHaveBeenCalledTimes(7);
+  expect(upstream).toHaveBeenCalledTimes(8);
   expect(context.commit).not.toHaveBeenCalled();
 });
 

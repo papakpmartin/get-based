@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { validateGarminDataRequest } from '../lib/proxy-policy.js';
 import { applyGarminConfigured, isWearableAdapterAvailable, visibleAdapters, _resetOAuthOverrides } from '../js/wearable-adapters.js';
-import { garminDailySummariesUrl, garminHeartRateDayUrl, garminHrvRangeUrl, garminProfileUrl, garminSleepDayUrl } from '../shared/garmin-contract.js';
+import { garminDailySummariesUrl, garminHeartRateDayUrl, garminHrvRangeUrl, garminProfileUrl, garminSleepDayUrl,
+  garminWeightRangeUrl } from '../shared/garmin-contract.js';
 import { fetchGarminDailyRange, fetchGarminPersonalInfo, garminDays, parseGarminHeartRateDay, parseGarminHrvRange,
-  parseGarminSleepDay, parseGarminSummaries, shiftGarminDay, type GarminRange } from '../js/wearables-garmin.js';
+  parseGarminSleepDay, parseGarminSummaries, parseGarminWeightRange, shiftGarminDay, type GarminRange } from '../js/wearables-garmin.js';
 
 vi.mock('../shared/garmin-contract.js', async original => ({
-  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v2',
+  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v3',
 }));
 const day = '2024-02-29';
+const emptyWeight = { weightKg: null, bodyFatPct: null, muscleMassKg: null, boneMassKg: null, visceralFat: null };
+const weightDay = { calendarDate: day, weightKg: 74.23, bodyFatPct: 18.4, muscleMassKg: 53.6, boneMassKg: 3.1, visceralFat: 7.2 };
 const identity = { profileId: 7, displayName: 'User-1' };
 const remote = vi.fn<typeof fetch>();
 const context = (): GarminRange => ({ signal: new AbortController().signal, retries: 3, check: () => {},
@@ -56,9 +59,9 @@ it('accepts null and absent metrics, measured zeros and boundary values without 
 
 it('rejects malformed ranges, invalid dates and nonnumeric or out-of-range metrics', () => {
   const dated = { calendarDate: day };
-  for (const parse of [parseGarminSummaries, parseGarminHrvRange]) {
+  for (const parse of [parseGarminSummaries, parseGarminHrvRange, parseGarminWeightRange]) {
     for (const payload of [null, {}, [], [dated], { days: null }, { days: {} }, { days: [null] }, { days: [{}] },
-      { days: [dated, dated] }, { days: [], error: true }, { days: [{ ...dated, errors: [] }] },
+      { days: [{ ...emptyWeight, ...dated }, { ...emptyWeight, ...dated }] }, { days: [], error: true }, { days: [{ ...dated, errors: [] }] },
       ...['2024-02-30', '2024-02-28', '2024-03-01'].map(calendarDate => ({ days: [{ calendarDate }] }))]) {
       expect(() => parse(payload, day, day)).toThrow('invalid-response');
     }
@@ -69,6 +72,40 @@ it('rejects malformed ranges, invalid dates and nonnumeric or out-of-range metri
   }
   for (const lastNightAvg of ['60', 0, 301, NaN]) {
     expect(() => parseGarminHrvRange({ days: [{ ...dated, lastNightAvg }] }, day, day)).toThrow('invalid-response');
+  }
+});
+
+it('maps weight and body composition, preserving fractions and zeros while ignoring unknown fields', () => {
+  const start = '2024-02-28', end = '2024-03-01';
+  expect(parseGarminWeightRange({ days: [] }, start, end)).toEqual(new Map());
+  expect(parseGarminWeightRange({ days: [
+    { calendarDate: start, ...emptyWeight },
+    { ...weightDay, bodyWater: 60, bmi: 24, metabolicAge: 36, fat_mass_kg: 14 },
+    { calendarDate: end, weightKg: 20, bodyFatPct: 0, muscleMassKg: 0, boneMassKg: 0, visceralFat: 0 },
+  ] }, start, end)).toEqual(new Map([
+    [start, {}],
+    [day, { weight: 74.23, body_fat_pct: 18.4, muscle_mass_kg: 53.6, bone_mass_kg: 3.1, visceral_fat: 7.2 }],
+    [end, { weight: 20, body_fat_pct: 0, muscle_mass_kg: 0, bone_mass_kg: 0, visceral_fat: 0 }],
+  ]));
+  expect(parseGarminWeightRange({ days: [{ calendarDate: day, weightKg: 500, bodyFatPct: 100,
+    muscleMassKg: 200, boneMassKg: 20, visceralFat: 60 }] }, day, day).get(day)).toEqual({
+    weight: 500, body_fat_pct: 100, muscle_mass_kg: 200, bone_mass_kg: 20, visceral_fat: 60,
+  });
+});
+
+it('rejects missing and malformed weight fields and invalid requested day bounds', () => {
+  for (const [field, min, max] of [
+    ['weightKg', 20, 500], ['bodyFatPct', 0, 100], ['muscleMassKg', 0, 200], ['boneMassKg', 0, 20], ['visceralFat', 0, 60],
+  ] as const) {
+    const missing: Partial<typeof weightDay> = { ...weightDay };
+    delete missing[field];
+    expect(() => parseGarminWeightRange({ days: [missing] }, day, day)).toThrow('invalid-response');
+    for (const value of ['20', true, NaN, Infinity, min - 0.01, max + 0.01]) {
+      expect(() => parseGarminWeightRange({ days: [{ ...weightDay, [field]: value }] }, day, day)).toThrow('invalid-response');
+    }
+  }
+  for (const [start, end] of [['2024-02-30', day], [day, '2024-02-30'], [day, '2024-02-28']] as const) {
+    expect(() => parseGarminWeightRange({ days: [] }, start, end)).toThrow('invalid-response');
   }
 });
 
@@ -98,7 +135,7 @@ it('checks UTC round trips, leap days, DST, future, order and inclusive bounds b
   expect(remote).not.toHaveBeenCalled();
 });
 
-it('uses two ranged reads and paced daily reads for a 90-day backfill, merging metrics and committing weekly', async () => {
+it('uses three ranged reads and paced daily reads for a 90-day backfill, merging metrics and committing weekly', async () => {
   const start = '2024-01-01', end = '2024-03-30';
   const dates = Array.from({ length: 90 }, (_, i) => shiftGarminDay(start, i));
   const requests: string[] = [];
@@ -119,6 +156,7 @@ it('uses two ranged reads and paced daily reads for a 90-day backfill, merging m
         { calendarDate: start, restingHeartRate: 59, steps: null },
       ] });
       case 'hrv-range': return Response.json({ days: [{ calendarDate: day, lastNightAvg: 46.2 }, { calendarDate: start, lastNightAvg: null }] });
+      case 'weight-range': return Response.json({ days: [weightDay, { calendarDate: start, ...emptyWeight }] });
       case 'sleep-day': return Response.json({ day: result.day === day ? { calendarDate: day, totalSeconds: 25_230,
         deepSeconds: 3600, lightSeconds: 15_540, remSeconds: 6090, awakeSeconds: 0, avgHeartRate: 51.5, breathingRate: 13.6, score: 91 } : null });
       case 'heart-rate-day': return Response.json({ day: result.day === day ? { calendarDate: day, restingHeartRate: 52,
@@ -128,12 +166,13 @@ it('uses two ranged reads and paced daily reads for a 90-day backfill, merging m
   });
   const ctx = context();
   const pending = fetchGarminDailyRange(ctx, start, end);
-  await vi.advanceTimersByTimeAsync(183_000);
+  await vi.advanceTimersByTimeAsync(184_000);
   const rows = await pending;
   expect(rows).toHaveLength(90);
   expect(rows.find(r => r.date === day)).toMatchObject({ source: 'garmin', date: day, steps: 0, rhr: 52, hr_min: 42, hr_max: 163,
     hr_avg: 65.2, hr_day: null, stress_avg: 32.5, stress_high_min: 9, hrv_rmssd: 46.2, sleep_total_min: 421, sleep_deep_min: 60,
-    sleep_light_min: 259, sleep_rem_min: 102, sleep_awake_min: 0, sleep_hr_avg: 51.5, sleep_breathing_rate: 13.6, sleep_score: 91 });
+    sleep_light_min: 259, sleep_rem_min: 102, sleep_awake_min: 0, sleep_hr_avg: 51.5, sleep_breathing_rate: 13.6, sleep_score: 91,
+    weight: 74.23, body_fat_pct: 18.4, muscle_mass_kg: 53.6, bone_mass_kg: 3.1, visceral_fat: 7.2 });
   expect(rows[0]).toMatchObject({ date: start, rhr: 59, steps: null, hrv_rmssd: null, sleep_score: null, hr_avg: null });
   const { source, date, ...metrics } = rows.at(-1)!;
   expect({ source, date }).toEqual({ source: 'garmin', date: end });
@@ -143,9 +182,9 @@ it('uses two ranged reads and paced daily reads for a 90-day backfill, merging m
     const chunk = rows.slice(offset, offset + 7);
     expect(ctx.commit).toHaveBeenNthCalledWith(offset / 7 + 1, chunk, chunk.at(-1)!.date);
   }
-  expect(requests).toEqual([garminProfileUrl(), garminDailySummariesUrl(start, end), garminHrvRangeUrl(start, end),
+  expect(requests).toEqual([garminProfileUrl(), garminDailySummariesUrl(start, end), garminHrvRangeUrl(start, end), garminWeightRangeUrl(start, end),
     ...dates.flatMap(date => [garminSleepDayUrl(identity.displayName, date), garminHeartRateDayUrl(identity.displayName, date)])]);
-  expect(starts).toHaveLength(183);
+  expect(starts).toHaveLength(184);
   expect(starts.every((t, i) => !i || t - starts[i - 1]! >= 1000)).toBe(true);
 });
 
@@ -178,6 +217,7 @@ it('retries only the rejected range request with the replacement token', async (
     .mockResolvedValueOnce(Response.json({ days: [] }))
     .mockResolvedValueOnce(new Response(null, { status: 401 }))
     .mockResolvedValueOnce(Response.json({ days: [{ calendarDate: day, lastNightAvg: 65 }] }))
+    .mockResolvedValueOnce(Response.json({ days: [] }))
     .mockResolvedValueOnce(Response.json({ day: null }))
     .mockResolvedValueOnce(Response.json({ day: { calendarDate: day } }));
   let currentToken = 'first';
@@ -198,6 +238,7 @@ it('retries only the rejected range request with the replacement token', async (
     [garminDailySummariesUrl(day, day), 'Bearer first'],
     [garminHrvRangeUrl(day, day), 'Bearer first'],
     [garminHrvRangeUrl(day, day), 'Bearer second'],
+    [garminWeightRangeUrl(day, day), 'Bearer second'],
     [garminSleepDayUrl(identity.displayName, day), 'Bearer second'],
     [garminHeartRateDayUrl(identity.displayName, day), 'Bearer second'],
   ]);

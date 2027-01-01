@@ -1,7 +1,7 @@
-export type GarminContractVersion = 'disabled' | 'summary-v1' | 'summary-v2';
+export type GarminContractVersion = 'disabled' | 'summary-v1' | 'summary-v2' | 'summary-v3';
 export const GARMIN_CONTRACT_VERSION: GarminContractVersion = 'disabled';
 export function hasGarminSummary(version: GarminContractVersion): boolean {
-  return version === 'summary-v2';
+  return version === 'summary-v3';
 }
 
 export const GARMIN_ACTIONS = ['garmin_credentials', 'garmin_mfa', 'garmin_cancel'] as const;
@@ -52,6 +52,10 @@ export function garminDailySummariesUrl(start: string, end: string): string {
 export function garminHrvRangeUrl(start: string, end: string): string {
   validateGarminDayRange(start, end);
   return `${api}/hrv-service/hrv/daily/${start}/${end}`;
+}
+export function garminWeightRangeUrl(start: string, end: string): string {
+  validateGarminDayRange(start, end);
+  return `${api}/weight-service/weight/dateRange?startDate=${start}&endDate=${end}`;
 }
 export function garminSleepDayUrl(displayName: string, day: string): string {
   if (!isGarminDisplayName(displayName) || !isGarminDay(day)) throw new RangeError('Invalid Garmin sleep day');

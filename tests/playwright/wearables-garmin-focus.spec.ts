@@ -5,7 +5,7 @@ test('keyboard Garmin Connect restores focus after credentials Escape and MFA Ca
   await page.route('**/shared/garmin-contract.js', async route => {
     const response = await route.fetch();
     const source = await response.text();
-    await route.fulfill({ response, body: source.replace("GARMIN_CONTRACT_VERSION = 'disabled'", "GARMIN_CONTRACT_VERSION = 'summary-v2'") });
+    await route.fulfill({ response, body: source.replace("GARMIN_CONTRACT_VERSION = 'disabled'", "GARMIN_CONTRACT_VERSION = 'summary-v3'") });
   });
   await page.route('**/api/proxy', route => {
     const request = route.request().postDataJSON();

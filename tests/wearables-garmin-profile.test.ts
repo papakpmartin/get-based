@@ -17,7 +17,7 @@ import { computeWearableSummary } from '../js/wearables-summary-model.js';
 import { renderWearableStrip } from '../js/wearables.js';
 
 vi.mock('../shared/garmin-contract.js', async original => ({
-  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v2',
+  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v3',
 }));
 
 Object.defineProperty(navigator, 'locks', { value: locks, configurable: true });
@@ -112,12 +112,14 @@ it('renders the Garmin-only full-day mean in the strip without supplying a dayti
   const sample = { source: 'garmin', date: day, ...summaries.get(day), ...heartRate };
   await upsertDaily(a, sample);
   state.importedData.wearableSummary = computeWearableSummary({ garmin: [sample] }, { garmin: {} }, {}, '2026-01-02');
-  expect(metricsForSources(['garmin'])).toEqual(['hrv_rmssd', 'rhr', 'sleep_score', 'steps', 'stress_high_min',
+  expect(metricsForSources(['garmin'])).toEqual(['hrv_rmssd', 'rhr', 'sleep_score', 'steps', 'weight', 'stress_high_min',
+    'body_fat_pct', 'muscle_mass_kg', 'bone_mass_kg', 'visceral_fat',
     'sleep_total_min', 'sleep_deep_min', 'sleep_light_min', 'sleep_rem_min', 'sleep_awake_min', 'sleep_hr_avg', 'sleep_breathing_rate',
     'hr_min', 'hr_max', 'stress_avg', 'hr_avg']);
   const summariesEndpoint = 'usersummary-service/v2/dailysummaries';
   const heartRateEndpoint = 'wellness-service/wellness/dailyHeartRate';
   const sleepEndpoint = 'wellness-service/wellness/dailySleepData';
+  const weightEndpoint = 'weight-service/weight/dateRange';
   expect(adapterById('garmin')?.metrics).toEqual({
     steps: { endpoint: summariesEndpoint, field: 'movement.steps.value' },
     hrv_rmssd: { endpoint: 'hrv-service/hrv/daily', field: 'hrvSummaries.lastNightAvg' },
@@ -135,6 +137,11 @@ it('renders the Garmin-only full-day mean in the strip without supplying a dayti
     sleep_awake_min: { endpoint: sleepEndpoint, field: 'dailySleepDTO.awakeSleepSeconds', transform: 'sec→min' },
     sleep_hr_avg: { endpoint: sleepEndpoint, field: 'dailySleepDTO.avgHeartRate' },
     sleep_breathing_rate: { endpoint: sleepEndpoint, field: 'dailySleepDTO.averageRespirationValue' },
+    weight: { endpoint: weightEndpoint, field: 'weightKg' },
+    body_fat_pct: { endpoint: weightEndpoint, field: 'bodyFatPct' },
+    muscle_mass_kg: { endpoint: weightEndpoint, field: 'muscleMassKg' },
+    bone_mass_kg: { endpoint: weightEndpoint, field: 'boneMassKg' },
+    visceral_fat: { endpoint: weightEndpoint, field: 'visceralFat' },
   });
   expect(state.importedData.wearableSummary.metrics).not.toHaveProperty('hr_day');
   document.body.innerHTML = '<div id="modal-overlay" class="modal-overlay"><div id="detail-modal" class="modal"></div></div>' + renderWearableStrip();

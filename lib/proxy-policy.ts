@@ -1,7 +1,7 @@
 // Shared proxy safety policy for Vercel, the standalone Node relay, and local development.
 import {
   garminDailySummariesUrl, garminHeartRateDayUrl, garminHrvRangeUrl, garminProfileUrl, garminSleepDayUrl,
-  garminSummaryUrl, isGarminDay, isGarminDisplayName, isGarminToken,
+  garminSummaryUrl, garminWeightRangeUrl, isGarminDay, isGarminDisplayName, isGarminToken,
 } from '../shared/garmin-contract.js';
 
 export interface ProxyCaller { url: string; headers: Pick<Headers, 'get'> }
@@ -38,6 +38,7 @@ export const PROXY_ALLOWED_URL_PREFIXES = [
   'https://connectapi.garmin.com/userprofile-service/',
   'https://connectapi.garmin.com/usersummary-service/',
   'https://connectapi.garmin.com/hrv-service/hrv/daily/',
+  'https://connectapi.garmin.com/weight-service/',
   'https://connectapi.garmin.com/wellness-service/wellness/dailySleepData/',
   'https://connectapi.garmin.com/wellness-service/wellness/dailyHeartRate/',
 ];
@@ -327,7 +328,7 @@ export function isGarminServiceUrl(value: unknown): boolean {
 }
 
 type GarminDataTarget =
-  | { kind: 'profile' | 'summaries-range' | 'hrv-range'; day: null }
+  | { kind: 'profile' | 'summaries-range' | 'hrv-range' | 'weight-range'; day: null }
   | { kind: 'summary-day' | 'sleep-day' | 'heart-rate-day'; day: string };
 
 export function validateGarminDataRequest(payload: Record<string, unknown>): ProxyValidation<
@@ -356,6 +357,11 @@ export function validateGarminDataRequest(payload: Record<string, unknown>): Pro
     if (hrvRange) {
       const end = hrvRange[2]!;
       return end <= today && url === garminHrvRangeUrl(hrvRange[1]!, end) ? { ...request, kind: 'hrv-range', day: null } : invalid;
+    }
+    if (pathname === '/weight-service/weight/dateRange') {
+      const start = searchParams.get('startDate') ?? '';
+      const end = searchParams.get('endDate') ?? '';
+      return end <= today && url === garminWeightRangeUrl(start, end) ? { ...request, kind: 'weight-range', day: null } : invalid;
     }
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;

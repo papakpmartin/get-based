@@ -9,7 +9,8 @@ import { backfillWearable, beginConnectCredentials, cancelCredentialsConnect, co
 import { countSource, getDaily, getMeta, openWearablesDB, setMeta, updateMetaVersioned } from '../js/wearables-store.js';
 import { garminBindingKey, garminCompletionKey, garminPendingKey, garminSyncKeys, markLocalWearableCredential,
   readGarminVault, replaceGarminVault, wearableCredentialGenerationKey } from '../js/wearables-credential-vault.js';
-import { garminProfileUrl } from '../shared/garmin-contract.js';
+import { garminDailySummariesUrl, garminHeartRateDayUrl, garminHrvRangeUrl, garminProfileUrl, garminSleepDayUrl,
+  garminWeightRangeUrl } from '../shared/garmin-contract.js';
 import { garminDays, shiftGarminDay } from '../js/wearables-garmin.js';
 
 const fixture = vi.hoisted(() => ({ profile: '', data: {} as WearableProfileMutation,
@@ -20,12 +21,13 @@ vi.mock('../js/profile.js', () => ({ getActiveProfileId: () => fixture.profile,
   isActiveProfileDataOwner: (profile: string, data: unknown) => fixture.profile === profile && fixture.data === data }));
 vi.mock('../js/utils.js', () => ({ showNotification: fixture.notify, isDebugMode: () => false }));
 vi.mock('../shared/garmin-contract.js', async original => ({
-  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v2',
+  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v3',
 }));
 
 const today = '2026-04-01', cursor = 'last-sync:garmin', key = wearableCredentialGenerationKey('garmin');
 const grant = { kind: 'authorized', access_token: 'new-secret', token_type: 'Bearer', expires_in: 3600 };
 const identity = { profileId: 77, displayName: 'private_name' };
+const weightDay = { calendarDate: today, weightKg: 74.23, bodyFatPct: 18.4, muscleMassKg: 53.6, boneMassKg: 3.1, visceralFat: 7.2 };
 const remote = vi.fn<typeof fetch>();
 const days: string[] = [];
 let profile: string, serial = 0;
@@ -75,6 +77,9 @@ beforeEach(() => {
       })) });
     }
     if (pathname.startsWith('/hrv-service/hrv/daily/')) return Response.json({ days: [] });
+    if (pathname === '/weight-service/weight/dateRange') {
+      return Response.json({ days: searchParams.get('endDate') === today ? [weightDay] : [] });
+    }
     if (pathname.endsWith(`/dailySleepData/${identity.displayName}`)) return Response.json({ day: null });
     if (pathname.endsWith(`/dailyHeartRate/${identity.displayName}`)) {
       const day = searchParams.get('date')!;
@@ -106,8 +111,15 @@ it('publishes only durable metadata, encrypts the vault, binding and history, th
   });
   const result = await finalizeCredentialsConnect(handle);
   expect(result.generation).toBe(1);
-  expect(await result.history).toMatchObject({ startDate: '2026-01-02', endDate: today, daysChecked: 90, rows: 90 });
-  expect(remote).toHaveBeenCalledTimes(185);
+  const start = '2026-01-02';
+  expect(await result.history).toMatchObject({ startDate: start, endDate: today, daysChecked: 90, rows: 90 });
+  expect(remote).toHaveBeenCalledTimes(186);
+  expect(remote.mock.calls.slice(2).map(([, init]) => JSON.parse(String(init?.body)).url)).toEqual([
+    garminProfileUrl(), garminDailySummariesUrl(start, today), garminHrvRangeUrl(start, today), garminWeightRangeUrl(start, today),
+    ...Array.from({ length: 90 }, (_, i) => shiftGarminDay(start, i)).flatMap(day => [
+      garminSleepDayUrl(identity.displayName, day), garminHeartRateDayUrl(identity.displayName, day),
+    ]),
+  ]);
   expect(await vault()).toMatchObject({ version: 1, accountId: 77, token: { accessToken: 'new-secret' } });
   expect(JSON.stringify([fixture.data, fixture.notify.mock.calls])).not.toMatch(/private_name|profileId|accountId|secret|password|example.test|expiresAt/);
   expect(fixture.data.wearableSummary?.sources?.garmin).toBeDefined();
@@ -116,7 +128,11 @@ it('publishes only durable metadata, encrypts the vault, binding and history, th
   const request = db.transaction('daily-metrics').objectStore('daily-metrics').get(['garmin', today]);
   const raw: unknown = await new Promise(resolve => { request.onsuccess = () => resolve(request.result); });
   expect(raw).toHaveProperty('_devicePayload'); expect(raw).not.toHaveProperty('steps');
-  expect(await getDaily(profile, 'garmin', today)).toMatchObject({ steps: 1000, rhr: 55, hr_avg: 70, hr_day: null, hr_min: 45, hr_max: 140, stress_avg: 0 });
+  expect(await getDaily(profile, 'garmin', today)).toMatchObject({ steps: 1000, rhr: 55, hr_avg: 70, hr_day: null, hr_min: 45, hr_max: 140,
+    stress_avg: 0, weight: 74.23, body_fat_pct: 18.4, muscle_mass_kg: 53.6, bone_mass_kg: 3.1, visceral_fat: 7.2 });
+  expect(await getDaily(profile, 'garmin', start)).toMatchObject({
+    weight: null, body_fat_pct: null, muscle_mass_kg: null, bone_mass_kg: null, visceral_fat: null,
+  });
   expect(fixture.data.wearableSummary?.metrics?.stress_avg).toMatchObject({ primarySource: 'garmin', latest: 0 });
   expect(await syncNow('garmin')).toMatchObject({ daysChecked: 7, startDate: '2026-03-26', rows: 7 });
   expect(await countSource(profile, 'garmin')).toBe(90);

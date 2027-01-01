@@ -61,19 +61,22 @@ function roundTenths(value: number | null): number | null {
 }
 
 function projectRange<T extends object>(value: unknown, start: string, end: string,
-  project: (row: Record<string, unknown>) => T) {
+  project: (row: Record<string, unknown>, calendarDate: string) => T | null,
+  dateField: 'calendarDate' | 'summaryDate' = 'calendarDate') {
   if (value == null) return { days: [] };
   if (!Array.isArray(value)) throw new GarminFailure(502, 'contract-failure');
   const seen = new Set<string>();
-  const days = value.map((item: unknown) => {
+  const days: ({ calendarDate: string } & T)[] = [];
+  for (const item of value as unknown[]) {
     const row = optionalRecord(item);
-    const calendarDate = row?.calendarDate;
+    const calendarDate = row?.[dateField];
     if (!row || !isGarminDay(calendarDate) || calendarDate < start || calendarDate > end || seen.has(calendarDate)) {
       throw new GarminFailure(502, 'contract-failure');
     }
     seen.add(calendarDate);
-    return { calendarDate, ...project(row) };
-  });
+    const metrics = project(row, calendarDate);
+    if (metrics !== null) days.push({ calendarDate, ...metrics });
+  }
   return { days: days.sort((a, b) => a.calendarDate.localeCompare(b.calendarDate)) };
 }
 
@@ -90,6 +93,29 @@ function projectSummary(row: Record<string, unknown>) {
     maxHeartRate: metric(heartRate?.maxValue, 20, 250),
     avgStressLevel: metric(stress?.avgLevel, 0, 100),
     highStressSeconds: highStressMillis === null ? null : highStressMillis / 1_000,
+  };
+}
+
+function projectWeight(row: Record<string, unknown>, calendarDate: string) {
+  let record = row.latestWeight;
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    const { allWeightMetrics } = row;
+    if (allWeightMetrics == null) return null;
+    if (!Array.isArray(allWeightMetrics)) throw new GarminFailure(502, 'contract-failure');
+    if (allWeightMetrics.length === 0) return null;
+    record = allWeightMetrics.at(-1);
+  }
+  const weight = optionalRecord(record);
+  if (!weight || (Object.hasOwn(weight, 'calendarDate') && weight.calendarDate !== calendarDate)) {
+    throw new GarminFailure(502, 'contract-failure');
+  }
+  const grams = metric(weight.weight, 20_000, 500_000);
+  return {
+    weightKg: grams === null ? null : Math.round(grams / 10) / 100,
+    bodyFatPct: roundTenths(metric(weight.bodyFat, 0, 100)),
+    muscleMassKg: roundTenths(metric(weight.muscleMass, 0, 200)),
+    boneMassKg: roundTenths(metric(weight.boneMass, 0, 20)),
+    visceralFat: roundTenths(metric(weight.visceralFat, 0, 60)),
   };
 }
 
@@ -155,6 +181,10 @@ function projectGarminData(request: Extract<ReturnType<typeof validateGarminData
       return projectRange(data.hrvSummaries, start!, end!, row => ({
         lastNightAvg: roundTenths(metric(row.lastNightAvg, 1, 300)),
       }));
+    }
+    case 'weight-range': {
+      const { searchParams } = new URL(url);
+      return projectRange(data.dailyWeightSummaries, searchParams.get('startDate')!, searchParams.get('endDate')!, projectWeight, 'summaryDate');
     }
     case 'sleep-day':
       return projectSleep(data.dailySleepDTO, day);

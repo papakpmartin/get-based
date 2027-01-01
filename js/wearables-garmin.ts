@@ -1,5 +1,5 @@
 import { GARMIN_CONTRACT_VERSION, garminDailySummariesUrl, garminHeartRateDayUrl, garminHrvRangeUrl, garminProfileUrl, garminSleepDayUrl,
-  hasGarminSummary, isGarminDay, isGarminDisplayName, isGarminProfileId, isGarminToken,
+  garminWeightRangeUrl, hasGarminSummary, isGarminDay, isGarminDisplayName, isGarminProfileId, isGarminToken,
   type GarminErrorCode } from '../shared/garmin-contract.js';
 import { isWearableAdapterAvailable, type CanonicalWearableMetricId } from './wearable-adapters.js';
 import { createBasicWearableRow } from './wearable-daily-row.js';
@@ -207,6 +207,25 @@ export function parseGarminHrvRange(payload: unknown, start: string, end: string
   });
 }
 
+export function parseGarminWeightRange(payload: unknown, start: string, end: string) {
+  return parseRange(payload, start, end, record => {
+    const metrics: PartialMetrics = {};
+    const fields = [
+      ['weightKg', 'weight', 20, 500],
+      ['bodyFatPct', 'body_fat_pct', 0, 100],
+      ['muscleMassKg', 'muscle_mass_kg', 0, 200],
+      ['boneMassKg', 'bone_mass_kg', 0, 20],
+      ['visceralFat', 'visceral_fat', 0, 60],
+    ] as const;
+    for (const [field, id, min, max] of fields) {
+      const value = record[field];
+      if (value === undefined) throw new GarminError('invalid-response');
+      addMetric(metrics, id, metric(value, min, max));
+    }
+    return metrics;
+  });
+}
+
 function datedRecord(day: string, value: unknown) {
   const record = responseRecord(value);
   if (!isGarminDay(day) || record.calendarDate !== day) throw new GarminError('invalid-response');
@@ -251,8 +270,11 @@ const sleepDefaults = {
   sleep_total_min: null, sleep_deep_min: null, sleep_light_min: null, sleep_rem_min: null, sleep_awake_min: null,
   sleep_hr_avg: null, sleep_breathing_rate: null,
 };
+const bodyDefaults = {
+  weight: null, body_fat_pct: null, muscle_mass_kg: null, bone_mass_kg: null, visceral_fat: null,
+};
 type GarminDailyRow = ReturnType<typeof createBasicWearableRow<'garmin'>>
-  & Record<keyof typeof sleepDefaults, number | null>;
+  & Record<keyof typeof sleepDefaults | keyof typeof bodyDefaults, number | null>;
 
 export interface GarminRange extends GarminRead {
   accountId: number;
@@ -263,17 +285,18 @@ export async function fetchGarminDailyRange(context: GarminRange, start: string,
   const count = garminDays(start, end);
   const { profileId, displayName } = await fetchGarminPersonalInfo(context);
   if (profileId !== context.accountId) throw new GarminError('account-mismatch');
-  // garminDays caps sync windows at 90 days, within both endpoints' 365-day limit.
+  // garminDays caps sync windows at 90 days, within the ranged endpoints' 365-day limit.
   const summaries = parseGarminSummaries(await read(garminDailySummariesUrl(start, end), context), start, end);
   const hrv = parseGarminHrvRange(await read(garminHrvRangeUrl(start, end), context), start, end);
+  const weight = parseGarminWeightRange(await read(garminWeightRangeUrl(start, end), context), start, end);
   const rows: GarminDailyRow[] = [];
   let chunk: GarminDailyRow[] = [];
   for (let i = 0; i < count; i++) {
     const day = shiftGarminDay(start, i);
     const sleep = parseGarminSleepDay(day, await read(garminSleepDayUrl(displayName, day), context));
     const heartRate = parseGarminHeartRateDay(day, await read(garminHeartRateDayUrl(displayName, day), context));
-    chunk.push({ ...createBasicWearableRow('garmin', day), ...sleepDefaults,
-      ...summaries.get(day), ...hrv.get(day), ...sleep, ...heartRate });
+    chunk.push({ ...createBasicWearableRow('garmin', day), ...sleepDefaults, ...bodyDefaults,
+      ...summaries.get(day), ...hrv.get(day), ...weight.get(day), ...sleep, ...heartRate });
     if ((i + 1) % 7 === 0 || day === end) {
       context.check();
       await context.commit(chunk, day);

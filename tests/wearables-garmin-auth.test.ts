@@ -4,7 +4,7 @@ import { GarminAttempt, withFreshGarminToken } from '../js/wearables-garmin-auth
 import { fetchGarminPersonalInfo } from '../js/wearables-garmin.js';
 
 vi.mock('../shared/garmin-contract.js', async original => ({
-  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v2',
+  ...await original<typeof import('../shared/garmin-contract.js')>(), GARMIN_CONTRACT_VERSION: 'summary-v3',
 }));
 const remote = vi.fn<typeof fetch>();
 const email = 'unit@example.test', password = ' secret ', challenge = 'x'.repeat(43);
