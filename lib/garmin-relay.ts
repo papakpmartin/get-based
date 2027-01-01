@@ -157,6 +157,25 @@ function meanHeartRate(samples: unknown): number | null {
   return count === 0 ? null : roundTenths(total / count);
 }
 
+function weightDebugShape(data: Record<string, unknown>) {
+  // Shape-only diagnostics for GARMIN_DEBUG=true: key names and lengths, never values.
+  const summaries = data.dailyWeightSummaries;
+  const first = Array.isArray(summaries) && summaries[0] && typeof summaries[0] === 'object' && !Array.isArray(summaries[0])
+    ? summaries[0] as Record<string, unknown> : null;
+  const latest = first?.latestWeight;
+  const all = first?.allWeightMetrics;
+  const lastAll = Array.isArray(all) ? all.at(-1) : undefined;
+  return {
+    topKeys: Object.keys(data).sort(),
+    summaries: Array.isArray(summaries) ? `array:${summaries.length}` : typeof summaries,
+    firstKeys: first ? Object.keys(first).sort() : null,
+    summaryDateType: first ? typeof first.summaryDate : null,
+    latestWeight: latest && typeof latest === 'object' ? Object.keys(latest as object).sort() : typeof latest,
+    allWeightMetrics: Array.isArray(all) ? `array:${all.length}`
+      : lastAll && typeof lastAll === 'object' ? Object.keys(lastAll as object).sort() : typeof all,
+  };
+}
+
 function projectGarminData(request: Extract<ReturnType<typeof validateGarminDataRequest>, { ok: true }>,
   data: Record<string, unknown>) {
   const { kind, day, url } = request;
@@ -184,7 +203,11 @@ function projectGarminData(request: Extract<ReturnType<typeof validateGarminData
     }
     case 'weight-range': {
       const { searchParams } = new URL(url);
-      return projectRange(data.dailyWeightSummaries, searchParams.get('startDate')!, searchParams.get('endDate')!, projectWeight, 'summaryDate');
+      const projected = projectRange(data.dailyWeightSummaries, searchParams.get('startDate')!, searchParams.get('endDate')!, projectWeight, 'summaryDate');
+      if (process.env.GARMIN_DEBUG === 'true') {
+        console.log('[garmin] weight-range-debug', JSON.stringify({ ...weightDebugShape(data), days: projected.days.length }));
+      }
+      return projected;
     }
     case 'sleep-day':
       return projectSleep(data.dailySleepDTO, day);
